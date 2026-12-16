@@ -63,8 +63,11 @@ export function historicalOrLive(hasCursor: boolean): CachePolicyName {
  *   `no-store` rather than no header at all.
  * - `onSend` is the backstop: an unknown directive is replaced by `no-store`
  *   and logged; a request carrying credentials never receives a `public`
- *   response; and `no-store` responses drop their ETag (nothing may be stored,
- *   so there is nothing to revalidate).
+ *   response; every 4xx/5xx response is forced to `no-store` regardless of
+ *   what the handler set, since a route's `setCachePolicy` call usually runs
+ *   before its own parameter validation and so otherwise applies to that
+ *   validation's error response too (issue #662); and `no-store` responses
+ *   drop their ETag (nothing may be stored, so there is nothing to revalidate).
  *
  * Runs after `@fastify/etag` registers, so it sees the final headers.
  */
@@ -87,6 +90,10 @@ export function registerCachePolicy(app: FastifyInstance): void {
       // Authenticated requests are never shared-cacheable.
       setCachePolicy(reply, 'private')
       value = CACHE_POLICIES.private
+    }
+    if (reply.statusCode >= 400 && value !== CACHE_POLICIES['no-store']) {
+      setCachePolicy(reply, 'no-store')
+      value = CACHE_POLICIES['no-store']
     }
     if (value === CACHE_POLICIES['no-store']) reply.removeHeader('etag')
     return payload

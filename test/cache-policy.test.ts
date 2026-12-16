@@ -8,6 +8,7 @@ import { buildServer } from '../src/api/server.js'
 import { CACHE_POLICIES, DEFAULT_CACHE_POLICY, isKnownCacheControl, registerCachePolicy, MAX_CACHE_LIFETIME_SECONDS } from '../src/api/cache-policy.js'
 import Fastify from 'fastify'
 import { closeDb, resetDb } from './db.js'
+import { query } from '../src/db/index.js'
 
 const srcDir = join(fileURLToPath(new URL('.', import.meta.url)), '../src')
 
@@ -81,6 +82,12 @@ describe('every route applies a named policy (issue #194)', () => {
     await resetDb()
     app = await buildServer()
     await app.ready()
+    // So /members/:address/summary below 200s like a real member lookup,
+    // rather than exercising its 404-on-unknown-address path.
+    await query(
+      `INSERT INTO members (address, joined_ledger, contribution, stake, exited) VALUES ($1, 1, '1000', '500', false)`,
+      [ADDR]
+    )
   })
   afterAll(async () => {
     await app.close()
@@ -150,5 +157,15 @@ describe('every route applies a named policy (issue #194)', () => {
     expect(loanHist.headers['cache-control']).toBe(CACHE_POLICIES['public-historical'])
     const loanLive = await app.inject({ method: 'GET', url: '/api/loans' })
     expect(loanLive.headers['cache-control']).toBe(CACHE_POLICIES['public-live'])
+  })
+
+  it('a validation error is always no-store, even when setCachePolicy already ran (issue #662)', async () => {
+    // /api/loans calls setCachePolicy(historicalOrLive(...)) before validating
+    // ?status — an invalid status still 400s, but only after a public
+    // Cache-Control header was already on the reply.
+    const res = await app.inject({ method: 'GET', url: '/api/loans?status=not-a-real-status' })
+    expect(res.statusCode).toBe(400)
+    expect(res.headers['cache-control']).toBe(CACHE_POLICIES['no-store'])
+    expect(res.headers.etag).toBeUndefined()
   })
 })

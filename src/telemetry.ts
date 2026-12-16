@@ -55,6 +55,9 @@ export interface StartSpanOptions {
 
 export interface Tracer {
   startSpan(name: string, options?: StartSpanOptions): Span
+  /** Runs `fn` with a new span, ending it (and recording any thrown error)
+   *  once `fn`'s promise settles — the async equivalent of a `using` block. */
+  startActiveSpan<T>(name: string, fn: (span: Span) => Promise<T>, options?: StartSpanOptions): Promise<T>
 }
 
 export interface InitTelemetryOptions {
@@ -87,7 +90,10 @@ class NoopSpan implements Span {
 }
 
 const NOOP_SPAN = new NoopSpan()
-const NOOP_TRACER: Tracer = { startSpan: () => NOOP_SPAN }
+const NOOP_TRACER: Tracer = {
+  startSpan: () => NOOP_SPAN,
+  startActiveSpan: (_name, fn) => fn(NOOP_SPAN),
+}
 
 function flagEnabled(value: string | undefined): boolean {
   return value === 'true' || value === '1'
@@ -171,6 +177,7 @@ class LiveSpan implements Span {
 
 const LIVE_TRACER: Tracer = {
   startSpan: (name, options) => new LiveSpan(name, options?.parent, options?.attributes),
+  startActiveSpan: (name, fn, options) => fn(new LiveSpan(name, options?.parent, options?.attributes)),
 }
 
 /** Read OTEL_ENABLED (and optionally install a span sink). Called once at
@@ -203,3 +210,9 @@ export function requestSpan(request: object): Span | undefined {
 export function clearRequestSpan(request: object): void {
   requestSpans.delete(request)
 }
+
+/** Called during graceful shutdown alongside the other subsystems' shutdown
+ *  functions (src/index.ts, src/worker.ts). A no-op: every span is written
+ *  synchronously to its sink as it ends, so there is no buffered exporter
+ *  here to flush. */
+export async function shutdownTelemetry(): Promise<void> {}

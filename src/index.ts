@@ -1,8 +1,15 @@
 import { config } from './config.js'
 import { migrate } from './db/migrate.js'
 import { pool } from './db/index.js'
-import { buildServer } from './api/server.js'
-import { initTelemetry } from './telemetry.js'
+import { buildServer, shutdownNonceStore } from './api/server.js'
+import { initTelemetry, shutdownTelemetry } from './telemetry.js'
+import { drainStreamClients, shutdownSharedListener } from './api/stream.js'
+import { closeRedis } from './cache/redis.js'
+
+// Mirrors src/worker.ts's own identical constant: bounds the wait for
+// app.close() during graceful shutdown so an in-flight request can't hang it
+// forever.
+const SHUTDOWN_TIMEOUT_MS = 10_000
 
 async function main(): Promise<void> {
   initTelemetry()

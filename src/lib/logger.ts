@@ -29,3 +29,9 @@ export const logger: StructuredLogger = {
   warn: (msg, fields) => emit('warn', msg, fields),
   error: (msg, fields) => emit('error', msg, fields),
 }
+
+/** Truncate a Stellar address for logging, keeping the first and last 4 chars. */
+export function formatAddress(address: string): string {
+  if (address.length <= 12) return address
+  return `${address.slice(0, 4)}...${address.slice(-4)}`
+}

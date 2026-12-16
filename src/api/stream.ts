@@ -857,18 +857,27 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
     // lifecycle to serialize their JSON bodies normally.
     reply.hijack()
 
-    let streamClient: StreamClient | null = null
+    // Issue #663: reserve this connection's slot in connectedClients /
+    // connectionsByIp synchronously, in the same tick as the cap checks
+    // above and before the `await` below. The slot used to open only after
+    // `sharedListener.ensureStarted()` resolved, so a burst of requests
+    // concurrent with that await (most likely at cold start, before the
+    // shared listener connection exists) all observed the same
+    // pre-mutation counts, all passed the cap checks, and all got admitted —
+    // temporarily exceeding either cap. Reserving before the await closes
+    // that window; the catch block below already releases the slot via
+    // streamClient.close() on any later failure, including ensureStarted()
+    // itself throwing.
+    const streamClient: StreamClient = new StreamClient(reply, ip)
+    connectedClients.add(streamClient)
+    connectionsByIp.set(ip, ipCount + 1)
+    sseConnectionsGauge.set(connectedClients.size)
+    sseConnectionsTotal.inc()
 
     try {
       // Issue #152: ensure the one shared LISTEN connection exists; this is
       // a no-op after the first call for the life of the process.
       await sharedListener.ensureStarted()
-
-      streamClient = new StreamClient(reply, ip)
-      connectedClients.add(streamClient)
-      connectionsByIp.set(ip, ipCount + 1)
-      sseConnectionsGauge.set(connectedClients.size)
-      sseConnectionsTotal.inc()
 
       // Issue #159: register handlers only after streamClient is assigned, as
       // synchronous wrappers that attach .catch() — EventEmitter ignores the
@@ -886,11 +895,9 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
       // Start the stream
       await streamClient.start(channels ?? undefined, lastEventId)
     } catch (err) {
-      if (streamClient) {
-        await streamClient.close().catch((closeErr) => {
-          console.error('[stream] close error after setup failure:', closeErr)
-        })
-      }
+      await streamClient.close().catch((closeErr) => {
+        console.error('[stream] close error after setup failure:', closeErr)
+      })
       console.error('[stream] error setting up client:', err)
       return reply.code(500).send({ error: 'Failed to establish stream' })
     }

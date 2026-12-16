@@ -1,7 +1,7 @@
 import { rpc } from '@stellar/stellar-sdk'
-import { SpanStatusCode, type Span } from '@opentelemetry/api'
 import { config } from '../config.js'
 import { rpcRateLimitRetriesCounter } from '../api/metrics.js'
+import { getTracer, type Span } from '../telemetry.js'
 
 // Allow http:// for local/standalone RPC while defaulting to secure transport.
 // `headers` (issue #284) lets a managed/private RPC provider (QuickNode and
@@ -75,5 +75,50 @@ export async function getLatestLedgerInfo(): Promise<{ sequence: number; hash: s
   return withRateLimitRetry('getLatestLedgerInfo', async () => {
     const res = await server.getLatestLedger()
     return { sequence: res.sequence, hash: res.id }
+  })
+}
+
+/**
+ * Issues #127/#128: the ledger hash at `sequence`, for poller.ts's
+ * hash-based reorg check — or `null` if it can't be determined. Never
+ * rejects: `server.getLedgers` throws once `sequence` has aged out of its
+ * retention window, and that must be treated the same as any other
+ * "unverifiable" result, not bubbled up and left to wedge the caller's own
+ * retry loop on an old, already-folded ledger.
+ */
+export async function getLedgerHash(sequence: number): Promise<string | null> {
+  try {
+    const res = await withRateLimitRetry('getLedgerHash', () =>
+      server.getLedgers({ startLedger: sequence, pagination: { limit: 1 } })
+    )
+    const ledger = res.ledgers?.[0]
+    if (!ledger || ledger.sequence !== sequence) return null
+    return ledger.hash
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Issue #585: wraps `fn` in a `rpc.<spanName>` child span (so RPC latency
+ * shows up separately from the caller's own span in a trace) combined with
+ * `withRateLimitRetry`. Manages the span's full lifecycle itself, since call
+ * sites otherwise get just the RPC call as a one-liner.
+ */
+export async function withRpcSpan<T>(
+  spanName: string,
+  operation: string,
+  fn: (span: Span) => Promise<T>
+): Promise<T> {
+  return getTracer().startActiveSpan(`rpc.${spanName}`, async (span) => {
+    try {
+      return await withRateLimitRetry(operation, () => fn(span))
+    } catch (err) {
+      span.recordException(err instanceof Error ? err : String(err))
+      span.setStatus('ERROR')
+      throw err
+    } finally {
+      span.end()
+    }
   })
 }

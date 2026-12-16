@@ -91,3 +91,15 @@ export const reindexDurationHistogram = new Histogram({
   buckets: [1, 5, 10, 30, 60, 120, 300, 600], // 1s to 10min
   registers: [register],
 })
+
+/**
+ * Count of errors emitted by idle pool clients (src/db/index.ts's pool-level
+ * 'error' handler). A healthy pool emits none; a rising count flags a bad
+ * connection (network blip, Postgres restart) going unnoticed because it
+ * surfaces on an idle client rather than one in active use.
+ */
+export const dbPoolIdleClientErrorsTotal = new Counter({
+  name: 'ourdao_db_pool_idle_client_errors_total',
+  help: 'Count of errors emitted by idle pool clients',
+  registers: [register],
+})

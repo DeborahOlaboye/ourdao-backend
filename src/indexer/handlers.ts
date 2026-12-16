@@ -1,10 +1,8 @@
 import type { PoolClient } from 'pg'
-import { SpanStatusCode } from '@opentelemetry/api'
 import { isKnownSymbol, warnUnknownSymbol, type DecodedEvent } from '../stellar/events.js'
 import { STREAM_CHANNELS, type StreamChannel } from '../api/stream.js'
 import { getTracer } from '../telemetry.js'
 import type { NotificationType } from '../types.js'
-import { createHistoryCache } from '../api/history-cache.js'
 
 async function incrementDailyLoanStats(
   client: PoolClient,
@@ -36,8 +34,11 @@ async function incrementDailyLoanStats(
       deltas.valueDefaulted ?? '0',
     ]
   )
-  const historyCache = createHistoryCache()
-  await historyCache.invalidate()
+  // Issue #577: invalidating here ran inside this fold's still-open
+  // transaction, before it committed — a reader racing the cache lookup in
+  // between invalidation and commit could refill the cache with the
+  // pre-update row. Invalidation now happens once, after commit, in
+  // poller.ts's invalidateHistoryCacheAfterCommit.
 }
 
 // Helpers ------------------------------------------------------------------
@@ -783,7 +784,7 @@ export async function applyEvent(
       if (handler) await handler(client, ev)
     } catch (err) {
       span.recordException(err instanceof Error ? err : String(err))
-      span.setStatus({ code: SpanStatusCode.ERROR })
+      span.setStatus('ERROR')
       throw err
     } finally {
       span.setAttribute('event.handler_duration_ms', performance.now() - startedAt)
