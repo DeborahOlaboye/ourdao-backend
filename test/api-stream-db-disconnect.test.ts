@@ -32,7 +32,7 @@ describe('API: /api/stream database disconnect handling (issue #264)', () => {
     await app.close()
     resetConnectedStreamsForTests()
     Object.assign(streamLimits, originalLimits)
-    closeDb()
+    await closeDb()
   })
 
   it('stream endpoint starts successfully', async () => {
@@ -132,7 +132,7 @@ describe('API: shared listener auto-reconnect (issue #370)', () => {
     resetConnectedStreamsForTests()
     Object.assign(streamLimits, originalLimits)
     Object.assign(sharedListenerReconnect, originalReconnect)
-    closeDb()
+    await closeDb()
   })
 
   it('reconnects and re-LISTENs after the connection is terminated, with no new stream request', async () => {

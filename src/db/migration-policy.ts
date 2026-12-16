@@ -30,6 +30,11 @@ const BREAKING_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bSET\s+NOT\s+NULL\b/i, 'adds NOT NULL to an existing column'],
   [/\bADD\s+CONSTRAINT\b/i, 'adds a constraint to an existing table'],
   [/\bADD\s+COLUMN\b[^;]*\bNOT\s+NULL\b(?![^;]*\bDEFAULT\b)/i, 'adds a NOT NULL column without a default'],
+  // Same risk as ADD CONSTRAINT: fails to create if existing rows already
+  // violate the uniqueness, and a previous release inserting without
+  // ON CONFLICT handling for it can start erroring on a duplicate it
+  // previously accepted silently (issue #569).
+  [/\bCREATE\s+UNIQUE\s+INDEX\b/i, 'adds a unique index to an existing table'],
 ]
 
 function stripComments(sql: string): string {

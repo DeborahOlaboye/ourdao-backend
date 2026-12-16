@@ -214,7 +214,12 @@ describe('indexer: per-contract cursor write failure tracking (issue #383)', () 
         return Promise.reject(new Error(`disk full for ${failingContract}`))
       }
       return realQuery(text, params)
-    }) as typeof pool.query)
+      // pg's `query` overloads include callback (void-returning) signatures;
+      // TS's utility-type overload resolution picks those for `pool.query`,
+      // so a cast to `typeof pool.query` makes the real, Promise-returning
+      // mock look void-returning to no-misused-promises. `any` sidesteps that.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any)
   }
 
   beforeEach(async () => {

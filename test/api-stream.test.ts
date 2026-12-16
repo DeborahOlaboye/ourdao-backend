@@ -73,7 +73,7 @@ describe('API: /api/stream', () => {
     await app.close()
     resetConnectedStreamsForTests()
     Object.assign(streamLimits, originalLimits)
-    closeDb()
+    await closeDb()
   })
 
   it('GET /api/stream returns 200 with SSE headers (issue #158: prefixed path)', async () => {
@@ -760,7 +760,7 @@ describe('Stream end-to-end over real Postgres', () => {
     resetConnectedStreamsForTests()
     Object.assign(streamLimits, originalLimits)
     knownLedger.value = originalKnownLedger
-    closeDb()
+    await closeDb()
   })
 
   async function openStream(

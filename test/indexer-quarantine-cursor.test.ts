@@ -229,13 +229,18 @@ describe('indexer: quarantine after repeated same-page failures (issue #43)', ()
     await expect(fetchOnce('CTESTCONTRACT')).rejects.toThrow(/penalty/)
 
     // Third attempt: quarantine mode. Make the failed_events INSERT throw.
-    const spy = vi.spyOn(pool, 'query').mockImplementation(async (text, params) => {
+    // pg's `query` overloads include callback (void-returning) signatures;
+    // TS's utility-type overload resolution picks those for `pool.query`'s
+    // mock type, making this real, Promise-returning mock look
+    // void-returning to no-misused-promises. `any` sidesteps that.
+    const spy = vi.spyOn(pool, 'query').mockImplementation((async (text: unknown, params: unknown) => {
       if (typeof text === 'string' && text.includes('INSERT INTO failed_events')) {
         throw new Error('simulated failed_events insert failure')
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return (pool.query as any).getMockImplementation?.() ?? pool.query(text as any, params as any)
-    })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any)
 
     await expect(fetchOnce('CTESTCONTRACT')).resolves.toBeUndefined()
 
