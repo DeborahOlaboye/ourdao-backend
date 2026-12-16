@@ -835,6 +835,28 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
     const lastEventIdHeader = request.headers['last-event-id']
     const lastEventId = Array.isArray(lastEventIdHeader) ? lastEventIdHeader[0] : lastEventIdHeader
 
+    // Issue #666: from here on, StreamClient writes SSE frames straight to
+    // `reply.raw` and keeps the connection open long after this handler's
+    // own promise resolves — `start()` resolves as soon as the first frame
+    // is written, not when the client disconnects. reply.hijack() is the
+    // documented way to tell Fastify a route has taken over the raw
+    // response and opt out of its own send/onSend lifecycle once the
+    // handler returns.
+    //
+    // Investigation: under the Fastify 5.1.x this project pins, omitting
+    // hijack() here does not currently misbehave — fastify/lib/wrap-thenable.js
+    // already skips its own `reply.send(undefined)` whenever
+    // `reply.raw.headersSent` is true, and start() always writes at least
+    // one frame (the "Connected" message) synchronously, before any
+    // `await`, so headers are already sent by the time its promise
+    // resolves. hijack() is added anyway: it is the explicit, intended
+    // signal for this handoff rather than relying on that internal
+    // check, which is not part of Fastify's public contract and could
+    // change in a future version. Called after every capacity-check early
+    // return above, which still rely on Fastify's own reply.code().send()
+    // lifecycle to serialize their JSON bodies normally.
+    reply.hijack()
+
     let streamClient: StreamClient | null = null
 
     try {
