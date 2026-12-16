@@ -980,6 +980,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
             enum: Object.keys(EVENT_FIELDS),
             description: 'Narrow the feed to one event symbol (issue #592). Must be one of the known event symbols; anything else is a 400.',
           },
+          decode_error: {
+            type: 'string',
+            enum: ['true', 'false'],
+            description: 'Tri-state decode-error filter (issue #668). Omit for no filter, "true" for only rows with a decode error, "false" for only successfully-decoded rows; any other value is a 400.',
+          },
         },
       },
       response: {
@@ -1055,7 +1060,18 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       return reply.code(400).send({ error: `invalid symbol filter: expected one of ${Object.keys(EVENT_FIELDS).join(', ')}` })
     }
     const contract = typeof q.contract === 'string' && q.contract ? q.contract : null
-    const decodeError = q.decode_error === 'true'
+    // Issue #668: a tri-state filter, matching GET /notifications' ?unread=
+    // (the only other boolean-param convention in this file) — omitted means
+    // no filter, 'true' means only decode failures, 'false' means only
+    // successfully-decoded rows. Previously only the literal string 'true'
+    // ever added a condition, so '?decode_error=false' was silently treated
+    // as "no filter" instead of the tri-state's third state.
+    if (q.decode_error !== undefined && q.decode_error !== null && q.decode_error !== '' &&
+        q.decode_error !== 'true' && q.decode_error !== 'false') {
+      return reply.code(400).send({ error: 'invalid decode_error parameter' })
+    }
+    const decodeErrorFilter =
+      q.decode_error === 'true' ? true : q.decode_error === 'false' ? false : null
 
     const conditions: string[] = []
     const params: unknown[] = []
@@ -1067,8 +1083,8 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       params.push(contract)
       conditions.push(`contract_id = $${params.length}`)
     }
-    if (decodeError) {
-      conditions.push(`decode_error IS NOT NULL`)
+    if (decodeErrorFilter !== null) {
+      conditions.push(decodeErrorFilter ? `decode_error IS NOT NULL` : `decode_error IS NULL`)
     }
     // Issue #278: plain `ledger >= $N` / `ledger <= $N` — no function or cast
     // wraps the column, so Postgres can still use events_ledger_id_idx
