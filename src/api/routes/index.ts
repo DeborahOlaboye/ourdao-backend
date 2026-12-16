@@ -95,6 +95,30 @@ function invalidEventCursor(v: unknown): boolean {
   return v !== undefined && eventCursor(v) === null
 }
 
+// Issue #665: composite `ledger-id` pagination cursor, same shape as
+// eventCursor above but for tables keyed by a numeric (BIGSERIAL) `id`
+// rather than the `events` table's own text Soroban event id —
+// interest_distributions and documents. A bare ledger number is still
+// accepted for backward compatibility with existing callers of
+// /interest, /admin/log, and /documents, matching eventCursor's own
+// fallback.
+function ledgerIdCursor(v: unknown): { ledger: number, id?: number } | null {
+  if (v === undefined || v === null || v === '') return null
+  const raw = String(v).trim()
+  if (/^[0-9]+-[0-9]+$/.test(raw)) {
+    const [ledgerPart, idPart] = raw.split('-')
+    const ledger = Number(ledgerPart)
+    const id = Number(idPart)
+    return Number.isSafeInteger(ledger) && Number.isSafeInteger(id) ? { ledger, id } : null
+  }
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n > 0 ? { ledger: n } : null
+}
+
+function invalidLedgerIdCursor(v: unknown): boolean {
+  return v !== undefined && ledgerIdCursor(v) === null
+}
+
 // Issue #278: `?from_ledger=`/`?to_ledger=` on /events. Parses a single bound
 // to a non-negative integer, or null if absent/malformed (mirrors `cursor`
 // above). Ledger 0 is a legitimate lower bound (the genesis ledger), unlike
@@ -1214,7 +1238,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
         type: 'object',
         properties: {
           limit: { type: 'string', description: 'Max rows to return (1-200, default 50).' },
-          before: { type: 'string', description: 'Pagination cursor: return rows with a strictly smaller ledger than this value.' },
+          before: { type: 'string', description: 'Pagination cursor (issue #665: a bare ledger, or ledger-id for a tie-break within it): return rows strictly before this position.' },
           contract: { type: 'string', description: 'Restrict to one contract deployment id.' },
           symbol: {
             type: 'string',
@@ -1252,9 +1276,14 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
+    // Issue #665: composite (ledger, id) comparison, mirroring GET /api/events'
+    // eventCursor — a bare `ledger < $N` silently dropped rows sharing the
+    // boundary ledger when a page split in the middle of it. This route
+    // queries the same `events` table as /api/events, so its `id` is the same
+    // text Soroban event id eventCursor already parses.
+    const before = eventCursor(q.before)
 
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    if (invalidEventCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     setCachePolicy(reply, historicalOrLive(before !== null))
 
@@ -1277,12 +1306,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       where += ` AND contract_id = $${params.length}`
     }
     if (before !== null) {
-      params.push(before)
-      where += ` AND ledger < $${params.length}`
+      if (before.id) {
+        params.push(before.ledger, before.id)
+        where += ` AND (ledger, id) < ($${params.length - 1}, $${params.length})`
+      } else {
+        params.push(before.ledger)
+        where += ` AND ledger < $${params.length}`
+      }
     }
     params.push(l)
     return query<EventRow>(
-      `SELECT * FROM events ${where} ORDER BY ledger DESC LIMIT $${params.length}`,
+      `SELECT * FROM events ${where} ORDER BY ledger DESC, id DESC LIMIT $${params.length}`,
       params
     )
   })
@@ -1297,16 +1331,26 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    // Issue #665: composite (ledger, id) comparison — a bare `ledger < $N`
+    // silently dropped rows sharing the boundary ledger when a page split in
+    // the middle of it, since more than one `interest` event can land in the
+    // same ledger. `id` here is interest_distributions' own BIGSERIAL id, not
+    // a Soroban event id, so this uses ledgerIdCursor rather than eventCursor.
+    const before = ledgerIdCursor(q.before)
+    if (invalidLedgerIdCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     setCachePolicy(reply, historicalOrLive(before !== null))
 
     const params: unknown[] = []
     let where = ''
     if (before !== null) {
-      params.push(before)
-      where = `WHERE ledger < $${params.length}`
+      if (before.id !== undefined) {
+        params.push(before.ledger, before.id)
+        where = `WHERE (ledger, id) < ($${params.length - 1}, $${params.length})`
+      } else {
+        params.push(before.ledger)
+        where = `WHERE ledger < $${params.length}`
+      }
     }
     params.push(l)
     return query<InterestDistributionRow>(
@@ -1334,8 +1378,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    // Issue #665: composite (ledger, id) comparison — a bare `ledger < $N`
+    // silently dropped rows sharing the boundary ledger when a page split in
+    // the middle of it, since more than one `doc_attn` event can land in the
+    // same ledger. `id` here is documents' own BIGSERIAL id, not a Soroban
+    // event id, so this uses ledgerIdCursor rather than eventCursor.
+    const before = ledgerIdCursor(q.before)
+    if (invalidLedgerIdCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     // Issue #262: set cache policy for document queries to ensure ETag
     // generation is deterministic, especially for empty result sets.
@@ -1366,8 +1415,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       conditions.push(`caller = $${params.length}`)
     }
     if (before !== null) {
-      params.push(before)
-      conditions.push(`ledger < $${params.length}`)
+      if (before.id !== undefined) {
+        params.push(before.ledger, before.id)
+        conditions.push(`(ledger, id) < ($${params.length - 1}, $${params.length})`)
+      } else {
+        params.push(before.ledger)
+        conditions.push(`ledger < $${params.length}`)
+      }
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     params.push(l)
