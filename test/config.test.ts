@@ -205,6 +205,7 @@ describe('resolveConfig', () => {
       },
       maintenance: {
         intervalMs: 7 * 24 * 60 * 60 * 1000,
+        failedEventsRetentionDays: 30,
       },
       otel: {
         enabled: false,
@@ -218,6 +219,13 @@ describe('resolveConfig', () => {
     expect(resolveConfig({}).cache.historyCacheTtlSeconds).toBe(3600)
     expect(resolveConfig({ HISTORY_CACHE_TTL_SECONDS: '120' }).cache.historyCacheTtlSeconds).toBe(120)
     expect(resolveConfig({ HISTORY_CACHE_TTL_SECONDS: '0' }).cache.historyCacheTtlSeconds).toBe(3600)
+  })
+
+  it('resolves FAILED_EVENTS_RETENTION_DAYS, defaulting to 30 days (issue #578)', () => {
+    expect(resolveConfig({}).maintenance.failedEventsRetentionDays).toBe(30)
+    expect(resolveConfig({ FAILED_EVENTS_RETENTION_DAYS: '7' }).maintenance.failedEventsRetentionDays).toBe(7)
+    expect(resolveConfig({ FAILED_EVENTS_RETENTION_DAYS: '0' }).maintenance.failedEventsRetentionDays).toBe(30)
+    expect(resolveConfig({ FAILED_EVENTS_RETENTION_DAYS: '-5' }).maintenance.failedEventsRetentionDays).toBe(30)
   })
 
   it('resolves supplied values and falls back from malformed integers', () => {

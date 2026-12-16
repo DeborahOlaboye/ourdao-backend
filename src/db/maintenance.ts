@@ -1,4 +1,5 @@
 import type { Client } from 'pg'
+import { config } from '../config.js'
 
 // Issue #279: periodic VACUUM ANALYZE + expired-nonce cleanup, run from
 // src/worker.ts alongside the indexer loop.
@@ -78,8 +79,21 @@ export async function runMaintenance(client: Client): Promise<MaintenanceResult>
 
   let expiredFailedEventsError: string | undefined
   try {
+    // Issue #578: set the retention-window GUC the function reads, scoped
+    // to this transaction with SET LOCAL so it never outlives this run on
+    // what is otherwise a short-lived, soon-discarded dedicated connection.
+    await client.query('BEGIN')
+    await client.query(`SELECT set_config('app.failed_events_retention_days', $1, true)`, [
+      String(config.maintenance.failedEventsRetentionDays),
+    ])
     await client.query('SELECT delete_expired_failed_events()')
+    await client.query('COMMIT')
   } catch (err) {
+    try {
+      await client.query('ROLLBACK')
+    } catch {
+      // Ignore — the connection may already be gone.
+    }
     expiredFailedEventsError = (err as Error).message
   }
 

@@ -1,7 +1,7 @@
 import type { rpc } from '@stellar/stellar-sdk'
 import type { PoolClient } from 'pg'
 import { config, assertContractsConfigured } from '../config.js'
-import { pool, query, queryOne, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
+import { pool, query, queryOne, withTransaction, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
 import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, withRpcSpan } from '../stellar/rpc.js'
 import { decodeEvent, type DecodedEvent } from '../stellar/events.js'
 import { applyEvent } from './handlers.js'
@@ -684,9 +684,20 @@ export async function persistQuarantineState(
 }
 
 // Issue #174: Clean up expired failed_events rows (retention policy).
+// Issue #578: delete_expired_failed_events() reads its retention window from
+// the `app.failed_events_retention_days` GUC, which nothing previously set —
+// so it always fell through to its hardcoded 30-day default. Set it from
+// config.maintenance.failedEventsRetentionDays with SET LOCAL inside the
+// same transaction as the delete, so the setting is scoped to this call and
+// never leaks onto the pooled connection for an unrelated later query.
 export async function cleanupExpiredFailedEvents(): Promise<void> {
   try {
-    await pool.query('SELECT delete_expired_failed_events()')
+    await withTransaction(async (client) => {
+      await client.query(`SELECT set_config('app.failed_events_retention_days', $1, true)`, [
+        String(config.maintenance.failedEventsRetentionDays),
+      ])
+      await client.query('SELECT delete_expired_failed_events()')
+    })
   } catch (err) {
     console.error(`[indexer] failed to cleanup expired failed_events: ${err instanceof Error ? err.message : String(err)}`)
   }
