@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { StrKey } from '@stellar/stellar-sdk'
 import { query, queryOne, withTransaction } from '../../db/index.js'
 import { config } from '../../config.js'
+import { getTracer, requestSpan } from '../../telemetry.js'
 import {
   ADMIN_EVENT_SYMBOLS,
   EVENT_FIELDS,
@@ -499,7 +500,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     // never stuck behind a stale negative lookup for the full TTL.
     const address = normalizedAddress
     const result = await getOrSetCache(memberSummaryCacheKey(address), config.cache.memberCacheTtlSeconds, async () => {
-      const summary = await fetchMemberSummary(address)
+      // Issue #530: the summary is one wide CTE with several sub-queries, so
+      // a child span around it is the useful granularity (the request span
+      // alone can't say which query in the handler took the time).
+      const summary = await getTracer().startActiveSpan(
+        'members.summary',
+        (span) => {
+          span.setAttribute('db.system', 'postgresql')
+          return fetchMemberSummary(address).finally(() => span.end())
+        },
+        { parent: requestSpan(req) }
+      )
       if (!summary) return null
       if (summary.loans && Array.isArray(summary.loans)) {
         summary.loans = summary.loans.map((l) => withLoanDerived(l, req.log))
@@ -2128,7 +2139,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
         },
       },
     },
-  }, async (_req, reply): Promise<DAOStats | { error: string }> => {
+  }, async (req, reply): Promise<DAOStats | { error: string }> => {
     const ttl = config.http.statsCacheMs
     setCachePolicy(reply, 'public-live')
     // Issue #156 / #382: connectedStreams and notificationFailures are live
@@ -2149,7 +2160,16 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     try {
       return await statsGate.run(async () => {
         try {
-          const value = await computeStats()
+          // Issue #530: a child span around the aggregate query, same
+          // reasoning as members.summary above.
+          const value = await getTracer().startActiveSpan(
+            'stats.aggregate',
+            (span) => {
+              span.setAttribute('db.system', 'postgresql')
+              return computeStats().finally(() => span.end())
+            },
+            { parent: requestSpan(req) }
+          )
           statsCache = { at: Date.now(), value }
           return { ...value, connectedStreams: live.connectedStreams }
         } catch (err) {
