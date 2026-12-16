@@ -23,10 +23,20 @@ ENV NODE_ENV=production
 RUN apk add --no-cache tini
 
 COPY package.json package-lock.json ./
-# npm is needed to install dependencies, but the runtime starts compiled Node
-# entrypoints directly. Remove npm's bundled package tree, which otherwise
-# remains in the image and is scanned as unused production code.
-RUN npm ci --omit=dev \
+# Reuse the build stage's already-resolved node_modules instead of running a
+# second, independent `npm ci` against the same lockfile (issue #575): bind-
+# mount it in (read-only, not copied into any layer) and prune
+# devDependencies out of it into a fresh ./node_modules, all inside one RUN
+# so the image layer holds only the pruned, production-only result — a plain
+# `COPY --from=build` followed by a separate `RUN npm prune` would instead
+# bake the full (unpruned) tree into one layer and the prune's deletions
+# into the next, growing the image rather than shrinking it. npm is needed
+# to run `prune`, but the runtime starts compiled Node entrypoints directly,
+# so afterwards remove npm's bundled package tree, which otherwise remains
+# in the image and is scanned as unused production code.
+RUN --mount=type=bind,from=build,source=/app/node_modules,target=/tmp/build-node_modules \
+    cp -a /tmp/build-node_modules ./node_modules \
+    && npm prune --omit=dev \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Copy the built output with `node`-user ownership so the process can read it

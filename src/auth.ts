@@ -383,15 +383,17 @@ export class PostgresNonceStore implements NonceStore {
   }
 
   private startCleanup(): void {
-    this.cleanupTimer = setInterval(async () => {
-      try {
-        await this.pool.query(
-          `DELETE FROM auth_nonces WHERE expires_at <= now()`
-        )
-      } catch (error) {
-        // Log but don't throw - cleanup failure shouldn't crash the process
-        this.logger?.warn(`[auth] expired-nonce cleanup failed: ${(error as Error).message}`)
-      }
+    this.cleanupTimer = setInterval(() => {
+      void (async () => {
+        try {
+          await this.pool.query(
+            `DELETE FROM auth_nonces WHERE expires_at <= now()`
+          )
+        } catch (error) {
+          // Log but don't throw - cleanup failure shouldn't crash the process
+          this.logger?.warn(`[auth] expired-nonce cleanup failed: ${(error as Error).message}`)
+        }
+      })()
     }, this.cleanupIntervalMs)
     // Unref the timer so it doesn't prevent graceful shutdown
     if (this.cleanupTimer.unref) {

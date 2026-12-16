@@ -74,7 +74,12 @@ describe('test db harness', () => {
       release: vi.fn(),
     }
 
-    vi.spyOn(pool, 'connect').mockImplementationOnce(async () => mockClient as unknown as import('pg').PoolClient)
+    // pg's `connect` overloads include a callback (void-returning) signature;
+    // TS's utility-type overload resolution picks that one for `pool.connect`,
+    // making this real, Promise-returning mock look void-returning to
+    // no-misused-promises. `any` sidesteps that.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.spyOn(pool, 'connect').mockImplementationOnce((async () => mockClient as unknown as import('pg').PoolClient) as any)
 
     let caughtError: unknown
     try {

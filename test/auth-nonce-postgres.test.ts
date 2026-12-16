@@ -15,7 +15,7 @@ describe('PostgresNonceStore', () => {
 
   afterEach(async () => {
     await store.shutdown()
-    closeDb()
+    await closeDb()
   })
 
   it('authenticates a freshly issued nonce end to end', async () => {

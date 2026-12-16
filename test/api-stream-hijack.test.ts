@@ -42,7 +42,7 @@ describe('API: /api/stream reply.hijack() (issue #666)', () => {
   afterEach(async () => {
     await app.close()
     resetConnectedStreamsForTests()
-    closeDb()
+    await closeDb()
   })
 
   async function openStream(path: string): Promise<import('node:http').IncomingMessage> {

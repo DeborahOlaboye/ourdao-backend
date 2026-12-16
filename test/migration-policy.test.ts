@@ -26,7 +26,7 @@ describe('migration reversibility policy (issue #197)', () => {
       .filter(({ sql }) => parseCompat(sql)?.kind === 'breaking')
       .map(({ name }) => name.slice(0, 4))
     // Keep in sync with docs/DEPLOYMENT.md "Rolling back a bad deploy".
-    expect(breaking).toEqual(['0001', '0012', '0017', '0022', '0024', '0026', '0027', '0033'])
+    expect(breaking).toEqual(['0001', '0012', '0017', '0022', '0024', '0026', '0027', '0031', '0033'])
   })
 
   it('rejects a missing annotation and an unannotated destructive change', () => {
@@ -40,6 +40,24 @@ describe('migration reversibility policy (issue #197)', () => {
     expect(
       checkMigration('0099_x.sql', '-- compat: backward-compatible\nALTER TABLE t ADD CONSTRAINT k CHECK (c > 0);')
     ).toHaveLength(1)
+  })
+
+  it('rejects a CREATE UNIQUE INDEX annotated backward-compatible (issue #569)', () => {
+    expect(
+      checkMigration(
+        '0099_x.sql',
+        '-- compat: backward-compatible\nCREATE UNIQUE INDEX IF NOT EXISTS t_c_uniq ON t (c);'
+      )
+    ).toHaveLength(1)
+    expect(
+      checkMigration(
+        '0099_x.sql',
+        '-- compat: backward-compatible\nCREATE UNIQUE INDEX CONCURRENTLY t_c_uniq ON t (c);'
+      )
+    ).toHaveLength(1)
+    expect(
+      checkMigration('0099_x.sql', '-- compat: breaking (duplicates may exist)\nCREATE UNIQUE INDEX t_c_uniq ON t (c);')
+    ).toEqual([])
   })
 
   it('accepts additive changes and an honestly annotated breaking one', () => {

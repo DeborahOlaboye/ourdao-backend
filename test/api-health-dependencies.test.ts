@@ -45,7 +45,12 @@ describe('GET /health/dependencies status logic', () => {
     vi.spyOn(pool, 'query').mockImplementation(((text: unknown, ...rest: unknown[]) => {
       if (text === 'SELECT 1') return Promise.reject(new Error('connection refused'))
       return (original as (...args: unknown[]) => unknown)(text, ...rest)
-    }) as typeof pool.query)
+      // pg's `query` overloads include callback (void-returning) signatures;
+      // TS's utility-type overload resolution picks those for `pool.query`,
+      // so a cast to `typeof pool.query` makes the real, Promise-returning
+      // mock look void-returning to no-misused-promises. `any` sidesteps that.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any)
     const res = await app.inject({ method: 'GET', url: '/health/dependencies' })
     expect(res.statusCode).toBe(200)
     const body = res.json()

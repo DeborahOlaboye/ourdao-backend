@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Client, PoolClient } from 'pg'
 import { config } from '../config.js'
 import { createDedicatedClient, pool } from '../db/index.js'
-import { logger } from '../logger.js'
+import { streamLogger } from '../logger.js'
 import { setCachePolicy } from './cache-policy.js'
 import { sseConnectionsGauge, sseConnectionsTotal, sseMessagesTotal } from './metrics.js'
 
@@ -950,7 +950,7 @@ export async function notifyStreamClients(
     const byteLength = Buffer.byteLength(payloadJson, 'utf8')
     if (byteLength > PG_NOTIFY_MAX_PAYLOAD_BYTES) {
       notificationFailureCount += 1
-      logger.error('NOTIFY payload exceeds size limit; refusing', {
+      streamLogger.error('NOTIFY payload exceeds size limit; refusing', {
         channel,
         byteLength,
         limitBytes: PG_NOTIFY_MAX_PAYLOAD_BYTES,
@@ -961,7 +961,7 @@ export async function notifyStreamClients(
   } catch (err) {
     // Log but don't throw — notification failure shouldn't break the indexer
     notificationFailureCount += 1
-    logger.error('NOTIFY failed', { channel, error: err instanceof Error ? err.message : String(err) })
+    streamLogger.error('NOTIFY failed', { channel, error: err instanceof Error ? err.message : String(err) })
   }
 }
 
@@ -985,7 +985,7 @@ export async function notifyStreamClientsAfterCommit(
     const byteLength = Buffer.byteLength(payloadJson, 'utf8')
     if (byteLength > PG_NOTIFY_MAX_PAYLOAD_BYTES) {
       notificationFailureCount += 1
-      logger.error('NOTIFY payload exceeds size limit; refusing', {
+      streamLogger.error('NOTIFY payload exceeds size limit; refusing', {
         channel,
         byteLength,
         limitBytes: PG_NOTIFY_MAX_PAYLOAD_BYTES,
@@ -995,7 +995,7 @@ export async function notifyStreamClientsAfterCommit(
     await pool.query('SELECT pg_notify($1, $2)', [channel, payloadJson])
   } catch (err) {
     notificationFailureCount += 1
-    logger.error('NOTIFY failed', { channel, error: err instanceof Error ? err.message : String(err) })
+    streamLogger.error('NOTIFY failed', { channel, error: err instanceof Error ? err.message : String(err) })
   }
 }
 

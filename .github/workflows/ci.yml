@@ -283,6 +283,23 @@ jobs:
       - name: production dependency tree resolves
         run: docker run --rm --entrypoint node "$IMAGE" -e "require('fastify'); require('pg'); require('@stellar/stellar-sdk')"
 
+      # Issue #575: the runtime stage now derives its node_modules from the
+      # build stage's tree via `npm prune --omit=dev` instead of a second
+      # `npm ci --omit=dev`. Assert that pruning actually removed every
+      # devDependency rather than silently keeping the build stage's full tree.
+      - name: runtime image contains no devDependencies
+        run: |
+          dev_deps="$(node -e "console.log(Object.keys(require('./package.json').devDependencies || {}).join(' '))")"
+          test -n "$dev_deps"
+          fail=0
+          for dep in $dev_deps; do
+            if docker run --rm --entrypoint sh "$IMAGE" -c "test -d /app/node_modules/$dep"; then
+              echo "devDependency '$dep' leaked into the runtime image" >&2
+              fail=1
+            fi
+          done
+          exit "$fail"
+
       - name: runs as the non-root 'node' user
         run: |
           got="$(docker run --rm --entrypoint id "$IMAGE" -un)"
