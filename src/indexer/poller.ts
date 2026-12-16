@@ -1,13 +1,22 @@
 import type { rpc } from '@stellar/stellar-sdk'
 import type { PoolClient } from 'pg'
-import { SpanStatusCode } from '@opentelemetry/api'
 import { config, assertContractsConfigured } from '../config.js'
 import { pool, query, queryOne, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
-import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, getLedgers, withRpcSpan } from '../stellar/rpc.js'
+import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, withRpcSpan } from '../stellar/rpc.js'
 import { decodeEvent, type DecodedEvent } from '../stellar/events.js'
 import { applyEvent } from './handlers.js'
 import { DERIVED_TABLES, resetDaoTotals } from './derived-tables.js'
 import { logger } from '../lib/logger.js'
+import { getTracer } from '../telemetry.js'
+import { REINDEX_LOCK_KEY } from './reindex.js'
+import {
+  STREAM_CHANNELS,
+  notifyStreamClientsAfterCommit,
+  broadcastResyncToAllChannels,
+  type StreamChannel,
+} from '../api/stream.js'
+import { invalidateCache, invalidateMembersListCache, memberSummaryCacheKey } from '../cache/redis.js'
+import { createHistoryCache } from '../api/history-cache.js'
 
 interface CursorRow {
   paging_token: string | null
@@ -225,11 +234,14 @@ export async function saveCursor(
   lastLedgerHash: string | null
 ): Promise<void> {
   try {
+    // Issue #289 (migration 0027): indexer_cursor is keyed by contract_id,
+    // one row per tailed contract, not the old `id = 1` singleton — the
+    // conflict target and insert columns below must match that key.
     await pool.query(
-      `INSERT INTO indexer_cursor (id, paging_token, last_ledger, last_ledger_hash, observed_tip_ledger, contract_id, updated_at)
-       VALUES (1, $1, $2, $3, $4, $5, now())
-       ON CONFLICT (id) DO UPDATE SET paging_token = $1, last_ledger = $2, last_ledger_hash = $3, observed_tip_ledger = $4, contract_id = $5, updated_at = now()`,
-      [pagingToken, lastLedger, lastLedgerHash, observedTipLedger, contractId]
+      `INSERT INTO indexer_cursor (contract_id, paging_token, last_ledger, last_ledger_hash, observed_tip_ledger, updated_at)
+       VALUES ($1, $2, $3, $4, $5, now())
+       ON CONFLICT (contract_id) DO UPDATE SET paging_token = $2, last_ledger = $3, last_ledger_hash = $4, observed_tip_ledger = $5, updated_at = now()`,
+      [contractId, pagingToken, lastLedger, lastLedgerHash, observedTipLedger]
     )
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -295,6 +307,21 @@ async function invalidateMemberCachesAfterCommit(channel: StreamChannel | undefi
   if (typeof address === 'string' && address) {
     await invalidateCache(memberSummaryCacheKey(address))
   }
+}
+
+/** Issue #577: invalidate the /api/stats/history cache once (and only once)
+ *  the fold transaction that changed `daily_loan_stats` has actually
+ *  committed — same discipline, and the same STREAM_CHANNELS.loans "what
+ *  changed" signal, as invalidateMemberCachesAfterCommit just above. Every
+ *  symbol that calls incrementDailyLoanStats (handlers.ts: loan_appr,
+ *  loan_rpy, loan_dflt) maps to this channel in channelMap, so this can
+ *  occasionally invalidate on a loans-channel event that didn't itself touch
+ *  daily_loan_stats (e.g. a re-delivered, already-folded loan_appr) — the
+ *  same acceptable imprecision invalidateMemberCachesAfterCommit already
+ *  accepts for the members caches. */
+async function invalidateHistoryCacheAfterCommit(channel: StreamChannel | undefined): Promise<void> {
+  if (channel !== STREAM_CHANNELS.loans) return
+  await createHistoryCache().invalidate()
 }
 
 async function insertRawEvent(client: PoolClient, ev: DecodedEvent): Promise<boolean> {
@@ -403,6 +430,7 @@ async function ingestPage(events: rpc.Api.EventResponse[], lastLedger: number): 
   // roll back or otherwise affect the fold, which is already durable.
   for (const { channel, ev } of pendingNotifications) {
     await invalidateMemberCachesAfterCommit(channel, ev)
+    await invalidateHistoryCacheAfterCommit(channel)
     await notifyStreamClientsAfterCommit(channel, {
       symbol: ev.symbol,
       ledger: ev.ledger,
@@ -554,6 +582,7 @@ async function ingestEventQuarantined(ev: DecodedEvent, lastLedger: number): Pro
 
   for (const committedChannel of committedChannels) {
     await invalidateMemberCachesAfterCommit(committedChannel, ev)
+    await invalidateHistoryCacheAfterCommit(committedChannel)
     await notifyStreamClientsAfterCommit(committedChannel, {
       symbol: ev.symbol,
       ledger: ev.ledger,
@@ -843,7 +872,7 @@ export async function fetchOnce(contractId: string): Promise<void> {
         return { res, events, pageCount }
       } catch (err) {
         span.recordException(err instanceof Error ? err : String(err))
-        span.setStatus({ code: SpanStatusCode.ERROR })
+        span.setStatus('ERROR')
         throw err
       } finally {
         span.end()

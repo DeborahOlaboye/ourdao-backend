@@ -5,6 +5,24 @@ import { namedFields, type DecodedEvent } from '../stellar/events.js'
 import { DERIVED_TABLES, resetDaoTotals } from './derived-tables.js'
 import { reindexRunsCounter, reindexDurationHistogram } from '../api/metrics.js'
 import { logger } from '../lib/logger.js'
+import { notifyStreamClientsAfterCommit, type StreamChannel } from '../api/stream.js'
+import { createHistoryCache } from '../api/history-cache.js'
+
+// Advisory lock held only for the duration of a reindex/replay fold —
+// distinct from MIGRATION_LOCK_KEY (src/db/migrate.ts, released as soon as
+// migrate() returns) and WORKER_LEADER_LOCK_KEY (src/db/index.ts, held for
+// the whole poll loop). See src/db/index.ts's doc comment on
+// WORKER_LEADER_LOCK_KEY for the three locks' relationship.
+export const REINDEX_LOCK_KEY = 0x0d40_0001
+
+/** Thrown when a reindex can't acquire REINDEX_LOCK_KEY because another
+ *  reindex (or the live poller's own fold) already holds it. */
+export class ReindexLockError extends Error {
+  constructor() {
+    super('A reindex or fold is already in progress for this schema')
+    this.name = 'ReindexLockError'
+  }
+}
 
 interface EventLogRow {
   id: string
@@ -39,7 +57,7 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
   const startTime = Date.now()
   const client: PoolClient = await pool.connect()
   let lockAcquired = false
-  let processed = 0
+  let eventCount: number
   // Issue #169: channels touched by this rebuild, notified once after
   // COMMIT rather than per-event on `client` — a historical replay of
   // potentially the whole event log has no business sending one NOTIFY per
@@ -70,8 +88,10 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
     await client.query(`TRUNCATE ${DERIVED_TABLES.join(', ')} RESTART IDENTITY`)
     await resetDaoTotals(client)
 
-    const totalRes = await client.query<{ count: string }>('SELECT count(*)::text AS count FROM events')
-    const totalEvents = Number.parseInt(totalRes.rows[0]?.count ?? '0', 10)
+    // Oldest first, matching the order the live poller folds events in — a
+    // rebuild and the incremental fold must produce byte-identical derived
+    // state, which only holds if both apply events in the same order.
+    const { rows } = await client.query<EventLogRow>('SELECT * FROM events ORDER BY ledger ASC, id ASC')
 
     // Issue #531: report progress as structured JSON, one line per 10% (and
     // the final event). `msg` keeps the human-readable text an operator
@@ -93,7 +113,10 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
         data,
         fields: namedFields(row.symbol, data),
       }
-      await applyEvent(client, ev)
+      const channel = await applyEvent(client, ev)
+      if (channel) {
+        for (const ch of Array.isArray(channel) ? channel : [channel]) touchedChannels.add(ch)
+      }
 
       const processed = index + 1
       if (processed % progressEvery === 0 || processed === total) {
@@ -126,14 +149,25 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
       `UPDATE reorg_halts SET cleared_at = now(), cleared_by = 'reindex' WHERE cleared_at IS NULL`
     )
 
+    // Issue #52: the rebuild above re-created every notification from
+    // scratch (unread by default), losing the read state the TRUNCATE wiped —
+    // restore it now, matched back by the same (event_id, address) pair the
+    // SELECT above captured before the truncate.
+    for (const { event_id, address } of savedReads) {
+      await client.query(`UPDATE notifications SET read = true WHERE event_id = $1 AND address = $2`, [
+        event_id,
+        address,
+      ])
+    }
+
     await client.query('COMMIT')
-    
+
     // Issue #529: record metrics on successful completion
     const durationSeconds = (Date.now() - startTime) / 1000
     reindexRunsCounter.inc()
     reindexDurationHistogram.observe(durationSeconds)
-    
-    return { events: rows.length }
+
+    eventCount = total
   } catch (err) {
     if (lockAcquired) {
       try {
@@ -164,7 +198,7 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
   const historyCache = createHistoryCache()
   await historyCache.invalidate()
 
-  return { events: processed }
+  return { events: eventCount }
 }
 
 // `npm run reindex`
