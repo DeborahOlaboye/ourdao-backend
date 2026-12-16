@@ -157,6 +157,14 @@ function validAddress(address: string): boolean {
   return StrKey.isValidEd25519PublicKey(address)
 }
 
+// Issue #664: Stellar addresses are case-insensitive but Postgres stores the
+// canonical uppercase StrKey form, so every address-accepting route must
+// normalize to uppercase before validating and querying — not just
+// GET /members/:address/activity, which issue #263 fixed in isolation.
+function normalizeAddress(address: string): string {
+  return address.toUpperCase()
+}
+
 function isMemberActivitySymbol(v: unknown): v is (typeof MEMBER_ACTIVITY_SYMBOLS)[number] {
   return typeof v === 'string' && (MEMBER_ACTIVITY_SYMBOLS as readonly string[]).includes(v)
 }
@@ -465,17 +473,19 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
 
   app.get<{ Params: { address: string } }>('/members/:address', async (req, reply) => {
     setCachePolicy(reply, 'public-live')
-    if (!validAddress(req.params.address)) {
+    const address = normalizeAddress(req.params.address)
+    if (!validAddress(address)) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
     }
-    const m = await queryOne<MemberRow>('SELECT * FROM members WHERE address = $1', [req.params.address])
+    const m = await queryOne<MemberRow>('SELECT * FROM members WHERE address = $1', [address])
     if (!m) return reply.code(404).send({ error: 'member not found' })
     return m
   })
 
   app.get<{ Params: { address: string } }>('/members/:address/summary', async (req, reply) => {
     setCachePolicy(reply, 'private')
-    if (!validAddress(req.params.address)) {
+    const normalizedAddress = normalizeAddress(req.params.address)
+    if (!validAddress(normalizedAddress)) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
     }
 
@@ -487,7 +497,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     // invalidation (see src/indexer/poller.ts) clears exactly this key the
     // moment that address actually becomes a member, so a fresh join is
     // never stuck behind a stale negative lookup for the full TTL.
-    const address = req.params.address
+    const address = normalizedAddress
     const result = await getOrSetCache(memberSummaryCacheKey(address), config.cache.memberCacheTtlSeconds, async () => {
       const summary = await fetchMemberSummary(address)
       if (!summary) return null
@@ -531,8 +541,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     // Issue #263: normalize address to uppercase before validation and query.
     // Stellar addresses are case-insensitive but Postgres stores the canonical
     // uppercase form, so mixed-case lookups would return zero results.
-    const rawAddress = req.params.address
-    const address = rawAddress.toUpperCase()
+    const address = normalizeAddress(req.params.address)
 
     if (!validAddress(address)) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
@@ -624,11 +633,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     setCachePolicy(reply, historicalOrLive(before !== null || after !== null))
 
     if (q.borrower !== undefined && q.borrower !== null && q.borrower !== '') {
-      if (typeof q.borrower !== 'string' || !validAddress(q.borrower)) {
+      if (typeof q.borrower !== 'string' || !validAddress(normalizeAddress(q.borrower))) {
         return reply.code(400).send({ error: 'invalid Stellar address' })
       }
     }
-    const borrower = typeof q.borrower === 'string' && q.borrower ? q.borrower : null
+    const borrower = typeof q.borrower === 'string' && q.borrower ? normalizeAddress(q.borrower) : null
 
     // Issue #593: an unrecognized ?status= is rejected explicitly, matching
     // /api/loans's existing status validation — a typo'd status would
@@ -734,11 +743,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     setCachePolicy(reply, historicalOrLive(before !== null || after !== null))
 
     if (q.borrower !== undefined && q.borrower !== null && q.borrower !== '') {
-      if (typeof q.borrower !== 'string' || !validAddress(q.borrower)) {
+      if (typeof q.borrower !== 'string' || !validAddress(normalizeAddress(q.borrower))) {
         return reply.code(400).send({ error: 'invalid Stellar address' })
       }
     }
-    const borrower = typeof q.borrower === 'string' && q.borrower ? q.borrower : null
+    const borrower = typeof q.borrower === 'string' && q.borrower ? normalizeAddress(q.borrower) : null
 
     // Issue #593: validate against the shared LOAN_STATUSES constant
     // (src/types.ts) instead of a locally duplicated array, so there is
@@ -955,7 +964,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   }, async (req, reply) => {
     setCachePolicy(reply, 'private')
     const q = req.query as Record<string, unknown>
-    if (typeof q.address !== 'string' || !q.address || !validAddress(q.address)) {
+    if (typeof q.address !== 'string' || !q.address) {
+      return reply.code(400).send({ error: 'invalid Stellar address' })
+    }
+    const address = normalizeAddress(q.address)
+    if (!validAddress(address)) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
     }
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
@@ -964,7 +977,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     const conditions = ['address = $1']
-    const params: unknown[] = [q.address]
+    const params: unknown[] = [address]
     if (q.unread !== undefined && q.unread !== null && q.unread !== '') {
       if (q.unread !== 'true' && q.unread !== 'false' && q.unread !== true && q.unread !== false) {
         return reply.code(400).send({ error: 'invalid unread parameter' })
@@ -1204,19 +1217,26 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // --- Mark all of an address's notifications as read ---
   app.patch('/notifications/read-all', async (req, reply) => {
     const q = req.query as Record<string, unknown>
-    if (typeof q.address !== 'string' || !q.address || !validAddress(q.address)) {
+    if (typeof q.address !== 'string' || !q.address) {
+      return reply.code(400).send({ error: 'invalid Stellar address' })
+    }
+    const address = normalizeAddress(q.address)
+    if (!validAddress(address)) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
     }
 
-    // Authenticate the request and verify the address matches
-    const auth = await authenticateRequest(req.headers, nonceStore, q.address, req.log, authFailureTracker)
+    // Authenticate the request and verify the address matches. The
+    // signature-derived address authenticateRequest returns is always
+    // canonical uppercase, so comparing against the normalized target here
+    // is strictly more correct than comparing against the raw query value.
+    const auth = await authenticateRequest(req.headers, nonceStore, address, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
     }
 
     const rows = await query<NotificationRow>(
       'UPDATE notifications SET read = true WHERE address = $1 AND read = false RETURNING id',
-      [q.address]
+      [address]
     )
     return { updated: rows.length }
   })
@@ -1408,10 +1428,10 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       conditions.push(`proposal_id = $${params.length}`)
     }
     if (q.caller !== undefined) {
-      if (typeof q.caller !== 'string' || !validAddress(q.caller)) {
+      if (typeof q.caller !== 'string' || !validAddress(normalizeAddress(q.caller))) {
         return reply.code(400).send({ error: 'invalid Stellar address' })
       }
-      params.push(q.caller)
+      params.push(normalizeAddress(q.caller))
       conditions.push(`caller = $${params.length}`)
     }
     if (before !== null) {
@@ -1777,7 +1797,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
 
     // Optional filter by admin address.
     if (q.admin !== undefined && q.admin !== '') {
-      if (typeof q.admin !== 'string' || !validAddress(q.admin)) {
+      if (typeof q.admin !== 'string' || !validAddress(normalizeAddress(q.admin))) {
         return reply.code(400).send({ error: 'invalid Stellar address' })
       }
     }
@@ -1797,7 +1817,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       conditions.push(`id < $${params.length}`)
     }
     if (typeof q.admin === 'string' && q.admin) {
-      params.push(q.admin)
+      params.push(normalizeAddress(q.admin))
       conditions.push(`admin_address = $${params.length}`)
     }
     if (typeof q.action === 'string' && q.action.trim()) {
