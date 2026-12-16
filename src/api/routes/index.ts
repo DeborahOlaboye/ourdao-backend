@@ -1015,6 +1015,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
               },
             },
             nextCursor: { type: 'string' },
+            // Issue #667: names which query param to resubmit nextCursor as
+            // for this request's `order` — absent whenever nextCursor is.
+            nextCursorParam: { type: 'string', enum: ['before', 'after'] },
           },
         },
         400: {
@@ -1125,10 +1128,16 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       params
     )
 
-    const response: { events: EventRow[], nextCursor?: string } = { events }
+    const response: { events: EventRow[], nextCursor?: string, nextCursorParam?: 'before' | 'after' } = { events }
     const lastEvent = events[events.length - 1]
     if (lastEvent) {
       response.nextCursor = lastEvent.id
+      // Issue #667: nextCursor alone doesn't say which query param to
+      // resubmit it as — that depends on which direction this request
+      // walked. order=desc (the default) walks newest-to-oldest, so
+      // continuing means ?before=; order=asc walks oldest-to-newest, so
+      // continuing means ?after=.
+      response.nextCursorParam = order === 'ASC' ? 'after' : 'before'
     }
     return response
   })

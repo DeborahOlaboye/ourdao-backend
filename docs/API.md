@@ -1,5 +1,22 @@
 # API Documentation
 
+## GET /api/events pagination
+
+`GET /api/events` returns `{ events, nextCursor, nextCursorParam }`. `nextCursor`
+is the id to resubmit to keep paging; `nextCursorParam` (issue #667) names
+which query parameter to resubmit it as — `"before"` or `"after"` — since
+that depends on which direction the request walked:
+
+- `?order=desc` (the default) walks newest-to-oldest, so continuing means
+  resubmitting `nextCursor` as `?before=`.
+- `?order=asc` walks oldest-to-newest, so continuing means resubmitting it
+  as `?after=`.
+
+Both fields are omitted together when a page returns zero rows (there is
+nothing to continue from). A client should always resubmit `nextCursor`
+under whichever parameter `nextCursorParam` names, rather than assuming a
+fixed relationship between `order` and the next parameter.
+
 ## Server-Sent Events (SSE) Stream
 
 The `/api/stream` endpoint provides real-time notifications for DAO state changes via Server-Sent Events (SSE), an HTTP-based push protocol built into browsers through the `EventSource` API.
