@@ -30,8 +30,36 @@ import {
   type AdminAuditLogRow,
   type AdminAuditAction,
 } from '../../types.js'
-import { authenticateRequest, isValidStellarAddress, type NonceStore } from '../../auth.js'
-import { getTracer, requestSpan, type Span } from '../../telemetry.js'
+import { authenticateRequest, classifyStellarAddress, NonceStoreCapacityError, type NonceStore, type AuthFailureTracker } from '../../auth.js'
+import { getConnectedStreamCount, getNotificationFailureCount, registerStreamEndpoint } from '../stream.js'
+import { historicalOrLive, setCachePolicy } from '../cache-policy.js'
+import { ConcurrencyGate, ConcurrencyLimitError } from '../load-shedding.js'
+import { withLoanDerived } from '../loan-derived.js'
+import { getOrSetCache, membersListCacheKey, memberSummaryCacheKey } from '../../cache/redis.js'
+import { replayFailedEvent } from '../../indexer/replay.js'
+import { clearRecordedReorg } from '../../indexer/clear-reorg.js'
+import { createHistoryCache } from '../history-cache.js'
+import { configuredContracts, loadContractCursorHealth } from '../contract-health.js'
+
+function parseLimit(v: unknown, def = 50, max = 200): number | null {
+  if (v === undefined || v === null || v === '') return def
+  const raw = String(v).trim()
+  if (!/^[0-9]+$/.test(raw)) return null
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n <= 0 || n > max) return null
+  return n
+}
+
+function invalidLimit(v: unknown, def = 50, max = 200): boolean {
+  return parseLimit(v, def, max) === null
+}
+
+// Issue #165: how many of a member's loans /members/:address/summary embeds
+// inline. The full history is always available, paginated, from
+// GET /api/loans?borrower=<address> — this cap only bounds the size of the
+// summary payload itself. Named so the LIMIT and the has-more comparison
+// it's checked against can never drift apart.
+const LOANS_EMBED_LIMIT = 100
 
 // Small helper: clamp a `limit` query param to a sane range.
 function limit(v: unknown, def = 50, max = 200): number {
@@ -65,6 +93,30 @@ function eventCursor(v: unknown): { ledger: number, id?: string } | null {
 
 function invalidEventCursor(v: unknown): boolean {
   return v !== undefined && eventCursor(v) === null
+}
+
+// Issue #665: composite `ledger-id` pagination cursor, same shape as
+// eventCursor above but for tables keyed by a numeric (BIGSERIAL) `id`
+// rather than the `events` table's own text Soroban event id —
+// interest_distributions and documents. A bare ledger number is still
+// accepted for backward compatibility with existing callers of
+// /interest, /admin/log, and /documents, matching eventCursor's own
+// fallback.
+function ledgerIdCursor(v: unknown): { ledger: number, id?: number } | null {
+  if (v === undefined || v === null || v === '') return null
+  const raw = String(v).trim()
+  if (/^[0-9]+-[0-9]+$/.test(raw)) {
+    const [ledgerPart, idPart] = raw.split('-')
+    const ledger = Number(ledgerPart)
+    const id = Number(idPart)
+    return Number.isSafeInteger(ledger) && Number.isSafeInteger(id) ? { ledger, id } : null
+  }
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n > 0 ? { ledger: n } : null
+}
+
+function invalidLedgerIdCursor(v: unknown): boolean {
+  return v !== undefined && ledgerIdCursor(v) === null
 }
 
 // Issue #278: `?from_ledger=`/`?to_ledger=` on /events. Parses a single bound
@@ -379,9 +431,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     try {
       const nonce = await nonceStore.issue(address, req.log)
       return { nonce }
-    } catch {
-      // Nonce store capacity exceeded
-      return reply.code(503).send({ error: 'Service temporarily unavailable' })
+    } catch (error) {
+      if (error instanceof NonceStoreCapacityError) {
+        return reply.code(503).send({ error: 'Service temporarily unavailable' })
+      }
+      throw error
     }
   })
 
@@ -425,64 +479,23 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       return reply.code(400).send({ error: 'invalid Stellar address' })
     }
 
-    // Issue #530: the summary is one wide CTE with several sub-queries, so a
-    // child span around it is the useful granularity (the request span alone
-    // can't say which query in the handler took the time).
-    const querySpan = getTracer().startSpan('members.summary', {
-      parent: requestSpan(req),
-      attributes: { 'db.system': 'postgresql' },
+    // Issue #277: this is one of the heaviest reads in the API (several CTEs,
+    // an aggregate over the member's full loan history) and is keyed
+    // per-address, so it's cached the same way as /api/members above. A
+    // "member not found" result is cached too (as `null`) rather than
+    // special-cased out of the cache — the `joined` handler's cache
+    // invalidation (see src/indexer/poller.ts) clears exactly this key the
+    // moment that address actually becomes a member, so a fresh join is
+    // never stuck behind a stale negative lookup for the full TTL.
+    const address = req.params.address
+    const result = await getOrSetCache(memberSummaryCacheKey(address), config.cache.memberCacheTtlSeconds, async () => {
+      const summary = await fetchMemberSummary(address)
+      if (!summary) return null
+      if (summary.loans && Array.isArray(summary.loans)) {
+        summary.loans = summary.loans.map((l) => withLoanDerived(l, req.log))
+      }
+      return summary
     })
-    const summary = await queryOne<{ summary: MemberSummary }>(`
-      WITH m AS (
-        SELECT * FROM members WHERE address = $1
-      ),
-      totals AS (
-        SELECT 
-          (SELECT COALESCE(SUM(contribution), 0) FROM members WHERE joined_ledger IS NOT NULL) as total_contribution,
-          (SELECT COALESCE(SUM(stake), 0) FROM members WHERE exited = false) as total_stake
-      ),
-      unread_notifs AS (
-        SELECT COUNT(*) as unread_count FROM notifications WHERE address = $1 AND read = false
-      ),
-      member_loans AS (
-        SELECT COALESCE(json_agg(row_to_json(l)), '[]'::json) as loans,
-               COUNT(*) FILTER (WHERE status = 'repaid') as repaid_loans_count,
-               COUNT(*) FILTER (WHERE status = 'defaulted') as defaulted_loans_count,
-               COALESCE(SUM(outstanding) FILTER (WHERE status = 'defaulted'), 0) as defaulted_loans_value
-        FROM (
-          SELECT * FROM loans WHERE borrower = $1 ORDER BY id DESC LIMIT 100
-        ) l
-      )
-      SELECT 
-        json_build_object(
-          'member', row_to_json(m.*),
-          'loans', (SELECT loans FROM member_loans),
-          'unread_notifications', (SELECT unread_count::int FROM unread_notifs),
-          'position', json_build_object(
-            'contribution_share_bps', CASE 
-              WHEN (SELECT total_contribution FROM totals) > 0 
-              THEN ((m.contribution * 10000) / (SELECT total_contribution FROM totals))::text 
-              ELSE '0' 
-            END,
-            'stake_share_bps', CASE 
-              WHEN (SELECT total_stake FROM totals) > 0 AND m.exited = false
-              THEN ((m.stake * 10000) / (SELECT total_stake FROM totals))::text 
-              ELSE '0' 
-            END,
-            'repaid_loans_count', COALESCE((SELECT repaid_loans_count::int FROM member_loans), 0),
-            'defaulted_loans_count', COALESCE((SELECT defaulted_loans_count::int FROM member_loans), 0),
-            'defaulted_loans_value', COALESCE((SELECT defaulted_loans_value FROM member_loans), 0)::text
-          )
-        ) as summary
-      FROM m
-    `, [req.params.address]).finally(() => querySpan.end())
-
-    if (!summary || !summary.summary) return reply.code(404).send({ error: 'member not found' })
-
-    const result = summary.summary
-    if (result.loans && Array.isArray(result.loans)) {
-      result.loans = result.loans.map(withLoanDerived)
-    }
 
     if (!result) return reply.code(404).send({ error: 'member not found' })
     return result
@@ -991,6 +1004,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
             enum: Object.keys(EVENT_FIELDS),
             description: 'Narrow the feed to one event symbol (issue #592). Must be one of the known event symbols; anything else is a 400.',
           },
+          decode_error: {
+            type: 'string',
+            enum: ['true', 'false'],
+            description: 'Tri-state decode-error filter (issue #668). Omit for no filter, "true" for only rows with a decode error, "false" for only successfully-decoded rows; any other value is a 400.',
+          },
         },
       },
       response: {
@@ -1021,6 +1039,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
               },
             },
             nextCursor: { type: 'string' },
+            // Issue #667: names which query param to resubmit nextCursor as
+            // for this request's `order` — absent whenever nextCursor is.
+            nextCursorParam: { type: 'string', enum: ['before', 'after'] },
           },
         },
         400: {
@@ -1066,7 +1087,18 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       return reply.code(400).send({ error: `invalid symbol filter: expected one of ${Object.keys(EVENT_FIELDS).join(', ')}` })
     }
     const contract = typeof q.contract === 'string' && q.contract ? q.contract : null
-    const decodeError = q.decode_error === 'true'
+    // Issue #668: a tri-state filter, matching GET /notifications' ?unread=
+    // (the only other boolean-param convention in this file) — omitted means
+    // no filter, 'true' means only decode failures, 'false' means only
+    // successfully-decoded rows. Previously only the literal string 'true'
+    // ever added a condition, so '?decode_error=false' was silently treated
+    // as "no filter" instead of the tri-state's third state.
+    if (q.decode_error !== undefined && q.decode_error !== null && q.decode_error !== '' &&
+        q.decode_error !== 'true' && q.decode_error !== 'false') {
+      return reply.code(400).send({ error: 'invalid decode_error parameter' })
+    }
+    const decodeErrorFilter =
+      q.decode_error === 'true' ? true : q.decode_error === 'false' ? false : null
 
     const conditions: string[] = []
     const params: unknown[] = []
@@ -1078,8 +1110,8 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       params.push(contract)
       conditions.push(`contract_id = $${params.length}`)
     }
-    if (decodeError) {
-      conditions.push(`decode_error IS NOT NULL`)
+    if (decodeErrorFilter !== null) {
+      conditions.push(decodeErrorFilter ? `decode_error IS NOT NULL` : `decode_error IS NULL`)
     }
     // Issue #278: plain `ledger >= $N` / `ledger <= $N` — no function or cast
     // wraps the column, so Postgres can still use events_ledger_id_idx
@@ -1120,10 +1152,16 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       params
     )
 
-    const response: { events: EventRow[], nextCursor?: string } = { events }
+    const response: { events: EventRow[], nextCursor?: string, nextCursorParam?: 'before' | 'after' } = { events }
     const lastEvent = events[events.length - 1]
     if (lastEvent) {
       response.nextCursor = lastEvent.id
+      // Issue #667: nextCursor alone doesn't say which query param to
+      // resubmit it as — that depends on which direction this request
+      // walked. order=desc (the default) walks newest-to-oldest, so
+      // continuing means ?before=; order=asc walks oldest-to-newest, so
+      // continuing means ?after=.
+      response.nextCursorParam = order === 'ASC' ? 'after' : 'before'
     }
     return response
   })
@@ -1200,7 +1238,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
         type: 'object',
         properties: {
           limit: { type: 'string', description: 'Max rows to return (1-200, default 50).' },
-          before: { type: 'string', description: 'Pagination cursor: return rows with a strictly smaller ledger than this value.' },
+          before: { type: 'string', description: 'Pagination cursor (issue #665: a bare ledger, or ledger-id for a tie-break within it): return rows strictly before this position.' },
           contract: { type: 'string', description: 'Restrict to one contract deployment id.' },
           symbol: {
             type: 'string',
@@ -1238,9 +1276,14 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
+    // Issue #665: composite (ledger, id) comparison, mirroring GET /api/events'
+    // eventCursor — a bare `ledger < $N` silently dropped rows sharing the
+    // boundary ledger when a page split in the middle of it. This route
+    // queries the same `events` table as /api/events, so its `id` is the same
+    // text Soroban event id eventCursor already parses.
+    const before = eventCursor(q.before)
 
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    if (invalidEventCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     setCachePolicy(reply, historicalOrLive(before !== null))
 
@@ -1263,12 +1306,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       where += ` AND contract_id = $${params.length}`
     }
     if (before !== null) {
-      params.push(before)
-      where += ` AND ledger < $${params.length}`
+      if (before.id) {
+        params.push(before.ledger, before.id)
+        where += ` AND (ledger, id) < ($${params.length - 1}, $${params.length})`
+      } else {
+        params.push(before.ledger)
+        where += ` AND ledger < $${params.length}`
+      }
     }
     params.push(l)
     return query<EventRow>(
-      `SELECT * FROM events ${where} ORDER BY ledger DESC LIMIT $${params.length}`,
+      `SELECT * FROM events ${where} ORDER BY ledger DESC, id DESC LIMIT $${params.length}`,
       params
     )
   })
@@ -1283,16 +1331,26 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    // Issue #665: composite (ledger, id) comparison — a bare `ledger < $N`
+    // silently dropped rows sharing the boundary ledger when a page split in
+    // the middle of it, since more than one `interest` event can land in the
+    // same ledger. `id` here is interest_distributions' own BIGSERIAL id, not
+    // a Soroban event id, so this uses ledgerIdCursor rather than eventCursor.
+    const before = ledgerIdCursor(q.before)
+    if (invalidLedgerIdCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     setCachePolicy(reply, historicalOrLive(before !== null))
 
     const params: unknown[] = []
     let where = ''
     if (before !== null) {
-      params.push(before)
-      where = `WHERE ledger < $${params.length}`
+      if (before.id !== undefined) {
+        params.push(before.ledger, before.id)
+        where = `WHERE (ledger, id) < ($${params.length - 1}, $${params.length})`
+      } else {
+        params.push(before.ledger)
+        where = `WHERE ledger < $${params.length}`
+      }
     }
     params.push(l)
     return query<InterestDistributionRow>(
@@ -1320,8 +1378,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const q = req.query as Record<string, unknown>
     if (invalidLimit(q.limit)) return reply.code(400).send({ error: 'invalid limit parameter' })
     const l = limit(q.limit)
-    const before = cursor(q.before)
-    if (invalidCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
+    // Issue #665: composite (ledger, id) comparison — a bare `ledger < $N`
+    // silently dropped rows sharing the boundary ledger when a page split in
+    // the middle of it, since more than one `doc_attn` event can land in the
+    // same ledger. `id` here is documents' own BIGSERIAL id, not a Soroban
+    // event id, so this uses ledgerIdCursor rather than eventCursor.
+    const before = ledgerIdCursor(q.before)
+    if (invalidLedgerIdCursor(q.before)) return reply.code(400).send({ error: 'invalid before cursor' })
 
     // Issue #262: set cache policy for document queries to ensure ETag
     // generation is deterministic, especially for empty result sets.
@@ -1352,8 +1415,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       conditions.push(`caller = $${params.length}`)
     }
     if (before !== null) {
-      params.push(before)
-      conditions.push(`ledger < $${params.length}`)
+      if (before.id !== undefined) {
+        params.push(before.ledger, before.id)
+        conditions.push(`(ledger, id) < ($${params.length - 1}, $${params.length})`)
+      } else {
+        params.push(before.ledger)
+        conditions.push(`ledger < $${params.length}`)
+      }
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     params.push(l)
@@ -1591,17 +1659,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const eventId = req.params.id.trim()
     if (!eventId) return reply.code(400).send({ error: 'invalid event id' })
 
-    // Propagates uncaught on a lock conflict (ReplayLockError carries its
-    // own statusCode; classifyError formats it) or any other unexpected
-    // throw (falls through to a generic 500, message withheld).
-    const outcome = await replayFailedEvent(eventId)
+    // replayFailedEvent runs the fold attempt inside its own transaction —
+    // any unexpected throw from within it propagates uncaught here and falls
+    // through to a generic 500 (message withheld).
+    const status = await withTransaction((client) => replayFailedEvent(client, eventId))
 
-    void writeAuditLog(auth.address, 'resolve_quarantined_event', req.ip ?? null, { eventId, status: outcome.status }, req.log)
+    void writeAuditLog(auth.address, 'resolve_quarantined_event', req.ip ?? null, { eventId, status }, req.log)
 
-    if (outcome.status === 'still_failing') {
-      return reply.code(422).send({ eventId: outcome.eventId, status: outcome.status })
+    if (status === 'still_failing') {
+      return reply.code(422).send({ eventId, status })
     }
-    return { eventId: outcome.eventId, status: outcome.status }
+    return { eventId, status }
   })
 
   // Issue #287: resolving quarantined events one at a time via direct SQL
@@ -1760,14 +1828,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   let statsCache: { at: number; value: DAOStats } | null = null
   const statsGate = new ConcurrencyGate(Math.max(1, config.http.statsMaxConcurrent))
 
-  async function computeStats(parent?: Span): Promise<DAOStats> {
-    // Issue #530: one child span around the aggregate — it is the heaviest
-    // single query in the API, and the request span alone can't distinguish
-    // it from the (cheap) cache-hit path.
-    const statsSpan = getTracer().startSpan('stats.aggregate', {
-      parent,
-      attributes: { 'db.system': 'postgresql' },
-    })
+  async function computeStats(): Promise<DAOStats> {
     const row = await queryOne<{
       total_members: string
       active_members: string
@@ -1815,11 +1876,24 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
          (SELECT principal_lent     FROM dao_totals WHERE id = 1)                  AS principal_lent,
          (SELECT principal_repaid   FROM dao_totals WHERE id = 1)                  AS principal_repaid,
          (SELECT value_defaulted    FROM dao_totals WHERE id = 1)                  AS value_defaulted,
-         (SELECT count(*) FROM failed_events)                                     AS quarantined_events,
-         (SELECT last_ledger FROM indexer_cursor WHERE id = 1)                     AS last_ledger,
-         (SELECT observed_tip_ledger FROM indexer_cursor WHERE id = 1)             AS observed_tip_ledger,
-         (SELECT updated_at FROM indexer_cursor WHERE id = 1)                      AS cursor_updated_at`
-    ).finally(() => statsSpan.end())
+         (SELECT count(*) FROM failed_events WHERE resolved_at IS NULL)            AS quarantined_events,
+         -- Issue #289: indexer_cursor has one row per tailed contract now.
+         -- Same "worst row wins" aggregation as /ready — last_ledger,
+         -- observed_tip_ledger and cursor_updated_at must come from the
+         -- *same* row (the least-recently-updated one) so the freshness
+         -- figures derived from them below stay internally consistent,
+         -- rather than each column independently picking a different
+         -- contract's value.
+         (SELECT last_ledger FROM indexer_cursor ORDER BY updated_at ASC NULLS FIRST LIMIT 1) AS last_ledger,
+         (SELECT observed_tip_ledger FROM indexer_cursor ORDER BY updated_at ASC NULLS FIRST LIMIT 1) AS observed_tip_ledger,
+         (SELECT updated_at FROM indexer_cursor ORDER BY updated_at ASC NULLS FIRST LIMIT 1) AS cursor_updated_at,
+         (SELECT escalated_at FROM quarantine_state WHERE escalated_at IS NOT NULL ORDER BY escalated_at DESC LIMIT 1) AS quarantine_escalated_at,
+         -- Issue #191: the latest uncleared ledger discontinuity, if any.
+         (SELECT detected_at FROM reorg_halts WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1) AS reorg_detected_at,
+         (SELECT contract_id FROM reorg_halts WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1) AS reorg_contract_id,
+         (SELECT last_ledger FROM reorg_halts WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1) AS reorg_last_ledger,
+         (SELECT detail FROM reorg_halts WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1) AS reorg_detail`
+    )
     const cursorUpdatedAt = row?.cursor_updated_at
     const secondsSinceUpdate = cursorUpdatedAt
       ? Math.floor((Date.now() - new Date(cursorUpdatedAt).getTime()) / 1000)
@@ -1910,7 +1984,131 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     }
   }
 
-  app.get('/stats', async (req, reply): Promise<DAOStats> => {
+  // --- Configured contracts and cursor health (issue #506) ---
+  // Unauthenticated, like /api/stats and /health (which already lists the
+  // configured contract ids). No member-private data is exposed. The response
+  // is deliberately a plain array, one entry per configured contract, with
+  // the same staleness/halt conventions /ready and /api/stats use.
+  app.get('/contracts', {
+    schema: {
+      tags: ['stats'],
+      summary: 'Tailed contracts and cursor health',
+      description:
+        'Lists every configured contract (CONTRACT_IDS, or the single CONTRACT_ID) with its last indexed ledger, observed RPC ledger tip, staleness and uncleared reorg halt. Unauthenticated operational diagnostic, consistent with /api/stats and /health. Cursor-write failures are not here: that map is worker-local — see the worker diagnostic listener documented in the README.',
+      response: {
+        200: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              contractId: { type: 'string' },
+              lastIndexedLedger: { type: ['integer', 'null'] },
+              observedTipLedger: { type: ['integer', 'null'] },
+              ledgersBehind: { type: ['integer', 'null'] },
+              secondsSinceUpdate: { type: ['integer', 'null'] },
+              stale: { type: 'boolean', description: 'True when the cursor has been idle longer than INDEXER_STALE_AFTER_MS.' },
+              status: {
+                type: 'string',
+                enum: ['cold_start', 'stale', 'ok'],
+                description: "cold_start means no cursor row yet; stale and ok follow /ready's staleness rule.",
+              },
+              reorgDetected: { type: 'boolean', description: 'True when an uncleared reorg halt exists for this contract.' },
+            },
+          },
+        },
+        503: {
+          type: 'object',
+          properties: { error: { type: 'string' } },
+        },
+      },
+    },
+  }, async () => {
+    const ids = configuredContracts()
+    const health = await loadContractCursorHealth(ids)
+    return ids.map((contractId) => {
+      const contract = health[contractId]!
+      return {
+        contractId,
+        lastIndexedLedger: contract.lastIndexedLedger,
+        observedTipLedger: contract.observedTipLedger,
+        ledgersBehind: contract.ledgersBehind,
+        secondsSinceUpdate: contract.secondsSinceUpdate,
+        stale: contract.stale,
+        status: contract.status,
+        reorgDetected: contract.reorgDetected,
+      }
+    })
+  })
+
+  app.get('/stats', {
+    schema: {
+      tags: ['stats'],
+      summary: 'DAO statistics',
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            totalMembers: { type: 'integer' },
+            activeMembers: { type: 'integer' },
+            totalLoanProposals: { type: 'integer' },
+            totalLoans: { type: 'integer' },
+            activeLoans: { type: 'integer' },
+            defaultedLoans: { type: 'integer' },
+            totalDefaultedValue: { type: 'string' },
+            totalTreasuryProposals: { type: 'integer' },
+            totalStaked: { type: 'string' },
+            totalContribution: { type: 'string' },
+            stakingRatio: { type: 'number' },
+            interestCollected: { type: 'string' },
+            principalLent: { type: 'string' },
+            principalRepaid: { type: 'string' },
+            valueDefaulted: { type: 'string' },
+            quarantinedEvents: { type: 'integer' },
+            quarantineEscalatedAt: { type: ['string', 'null'] },
+            lastIndexedLedger: { type: ['integer', 'null'] },
+            observedTipLedger: { type: ['integer', 'null'] },
+            ledgersBehind: { type: ['integer', 'null'] },
+            estimatedLagSeconds: { type: ['integer', 'null'] },
+            secondsSinceUpdate: { type: ['integer', 'null'] },
+            indexerStale: { type: 'boolean' },
+            connectedStreams: { type: 'integer' },
+            notificationFailures: { type: 'integer' },
+            reorgDetected: { type: 'boolean' },
+            contracts: {
+              type: 'object',
+              description: 'Per-contract indexer health, present only with multiple CONTRACT_IDS.',
+              additionalProperties: {
+                type: 'object',
+                properties: {
+                  lastIndexedLedger: { type: ['integer', 'null'] },
+                  observedTipLedger: { type: ['integer', 'null'] },
+                  ledgersBehind: { type: ['integer', 'null'] },
+                  quarantinedEvents: { type: 'integer' },
+                  quarantineEscalatedAt: { type: ['string', 'null'] },
+                  reorgDetected: { type: 'boolean' },
+                },
+              },
+            },
+            reorgHalt: {
+              type: ['object', 'null'],
+              properties: {
+                detectedAt: { type: 'string' },
+                contractId: { type: 'string' },
+                lastLedger: { type: ['integer', 'null'] },
+                detail: { type: 'string' },
+              },
+            },
+          },
+        },
+        503: {
+          type: 'object',
+          properties: {
+            error: { type: 'string' },
+          },
+        },
+      },
+    },
+  }, async (_req, reply): Promise<DAOStats | { error: string }> => {
     const ttl = config.http.statsCacheMs
     setCachePolicy(reply, 'public-live')
     // Issue #156 / #382: connectedStreams and notificationFailures are live
@@ -1952,8 +2150,90 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       }
       throw err
     }
-    const value = await computeStats(requestSpan(req))
-    statsCache = { at: Date.now(), value }
-    return value
+  })
+
+  app.get('/stats/history', {
+    schema: {
+      tags: ['stats'],
+      summary: 'Historical daily loan aggregates',
+      response: {
+        200: {
+          type: 'object',
+          required: ['data'],
+          properties: {
+            data: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['date', 'principalLent', 'principalRepaid', 'defaults', 'valueDefaulted', 'cumulativeDefaultRatePercent'],
+                properties: {
+                  date: { type: 'string', format: 'date' },
+                  principalLent: { type: 'string' },
+                  principalRepaid: { type: 'string' },
+                  defaults: { type: 'integer' },
+                  valueDefaulted: { type: 'string' },
+                  cumulativeDefaultRatePercent: { type: 'number' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (_req, reply) => {
+    setCachePolicy(reply, 'public-live')
+    const cached = await historyCache.get()
+    if (cached) return cached
+
+    const rows = await query<{
+      day: string
+      principal_lent: string
+      principal_repaid: string
+      defaults_count: number
+      value_defaulted: string
+      cumulative_originated: string
+      cumulative_defaults: string
+    }>(
+      `WITH bounds AS (
+         SELECT min(day) AS first_day, (now() AT TIME ZONE 'UTC')::date AS last_day
+           FROM daily_loan_stats
+       ), calendar AS (
+         SELECT generate_series(first_day, last_day, interval '1 day')::date AS day
+           FROM bounds
+          WHERE first_day IS NOT NULL
+       ), daily AS (
+         SELECT day, principal_lent, principal_repaid, defaults_count, value_defaulted,
+                loans_originated
+           FROM daily_loan_stats
+       )
+       SELECT calendar.day::text AS day,
+              COALESCE(daily.principal_lent, 0)::text AS principal_lent,
+              COALESCE(daily.principal_repaid, 0)::text AS principal_repaid,
+              COALESCE(daily.defaults_count, 0) AS defaults_count,
+              COALESCE(daily.value_defaulted, 0)::text AS value_defaulted,
+              SUM(COALESCE(daily.loans_originated, 0)) OVER (ORDER BY calendar.day)::text AS cumulative_originated,
+              SUM(COALESCE(daily.defaults_count, 0)) OVER (ORDER BY calendar.day)::text AS cumulative_defaults
+         FROM calendar
+         LEFT JOIN daily USING (day)
+        ORDER BY calendar.day`
+    )
+    const result = {
+      data: rows.map((row) => {
+        const originated = Number(row.cumulative_originated)
+        const defaults = Number(row.cumulative_defaults)
+        return {
+          date: row.day,
+          principalLent: row.principal_lent,
+          principalRepaid: row.principal_repaid,
+          defaults: row.defaults_count,
+          valueDefaulted: row.value_defaulted,
+          cumulativeDefaultRatePercent: originated === 0
+            ? 0
+            : Number(((defaults / originated) * 100).toFixed(4)),
+        }
+      }),
+    }
+    await historyCache.set(result)
+    return result
   })
 }

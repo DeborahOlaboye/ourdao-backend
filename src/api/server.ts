@@ -14,7 +14,7 @@ import { registerCachePolicy } from './cache-policy.js'
 import { clientErrorHandler, frameworkErrors, registerErrorHandling } from './errors.js'
 import { registerRoutes } from './routes/index.js'
 import { registerStreamEndpoint } from './stream.js'
-import { MemoryNonceStore, PostgresNonceStore, type NonceStore } from '../auth.js'
+import { AuthFailureTracker, MemoryNonceStore, PostgresNonceStore, getAuthStats, type NonceStore } from '../auth.js'
 import { register as metricsRegister } from './metrics.js'
 import {
   clearRequestSpan,

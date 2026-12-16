@@ -672,6 +672,19 @@
             "name": "symbol",
             "required": false,
             "description": "Narrow the feed to one event symbol (issue #592). Must be one of the known event symbols; anything else is a 400."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "decode_error",
+            "required": false,
+            "description": "Tri-state decode-error filter (issue #668). Omit for no filter, \"true\" for only rows with a decode error, \"false\" for only successfully-decoded rows; any other value is a 400."
           }
         ],
         "responses": {
@@ -720,6 +733,13 @@
                     },
                     "nextCursor": {
                       "type": "string"
+                    },
+                    "nextCursorParam": {
+                      "type": "string",
+                      "enum": [
+                        "before",
+                        "after"
+                      ]
                     }
                   }
                 }
@@ -796,7 +816,7 @@
             "in": "query",
             "name": "before",
             "required": false,
-            "description": "Pagination cursor: return rows with a strictly smaller ledger than this value."
+            "description": "Pagination cursor (issue #665: a bare ledger, or ledger-id for a tie-break within it): return rows strictly before this position."
           },
           {
             "schema": {
@@ -1499,9 +1519,12 @@
                         "ok"
                       ]
                     },
-                    "contract": {
-                      "type": "string",
-                      "description": "Currently configured Soroban contract id, or null if unset.",
+                    "contracts": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "All configured Soroban contract ids (from CONTRACT_IDS or CONTRACT_ID), or null if neither is set.",
                       "nullable": true
                     },
                     "auth": {
@@ -1649,7 +1672,7 @@
         "tags": [
           "stats"
         ],
-        "description": "Prometheus exposition format (text/plain). Exposes ourdao_sse_connections (gauge: currently open SSE connections), ourdao_sse_connections_total (counter: SSE connections opened, ever), ourdao_sse_messages_total (counter: SSE messages written, labeled by event_type), plus Node.js default process/runtime metrics from prom-client.",
+        "description": "Prometheus exposition format (text/plain). Exposes ourdao_sse_connections (gauge: currently open SSE connections), ourdao_sse_connections_total (counter: SSE connections opened, ever), ourdao_sse_messages_total (counter: SSE messages written, labeled by event_type), plus Node.js default process/runtime metrics from prom-client. When METRICS_TOKEN is set, requires \"Authorization: Bearer <token>\".",
         "responses": {
           "200": {
             "description": "Default Response",
@@ -1657,6 +1680,21 @@
               "text/plain": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }

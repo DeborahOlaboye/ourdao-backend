@@ -595,10 +595,50 @@ export class StreamClient {
   private sendMessage(msg: StreamMessage, opts: { force?: boolean } = {}): void {
     if (this.closed) return
 
-      // SSE format: event type, id, and data
-      this.reply.raw.write(`event: ${eventType}\n`)
-      this.reply.raw.write(`id: ${id}\n`)
-      this.reply.raw.write(`data: ${data}\n\n`)
+    // Issue #155: advance this client's id baseline whenever a message
+    // carries a newer ledger sequence; otherwise repeat the last one
+    // (heartbeats and the initial "Connected" message don't carry a ledger
+    // of their own, so they report the most recent one this client knows).
+    const ledger = msg.payload?.ledger
+    if (typeof ledger === 'number' && ledger > this.lastSentLedger) {
+      this.lastSentLedger = ledger
+    }
+
+    const eventType = msg.type
+    const id = `${this.lastSentLedger}`
+    const data = JSON.stringify({
+      type: msg.type,
+      channel: msg.channel,
+      payload: msg.payload,
+      timestamp: msg.timestamp,
+    })
+    // SSE format: event type, id, and data, as a single write so exactly
+    // one write() return value governs this whole frame's backpressure.
+    const frame = `event: ${eventType}\nid: ${id}\ndata: ${data}\n\n`
+
+    sseMessagesTotal.inc({ event_type: eventType })
+    if (this.paused && !opts.force) {
+      this.enqueue(frame)
+      return
+    }
+    this.writeFrame(frame)
+  }
+
+  private writeFrame(frame: string): void {
+    try {
+      const ok = this.reply.raw.write(frame)
+      if (ok) {
+        // Issue #285: explicit reset (previously a no-op in every prior call
+        // site, since writeFrame was only ever reached while already
+        // unpaused) — needed now that the heartbeat retry loop can call this
+        // while `paused` is still true, to correctly observe recovery from a
+        // real write succeeding rather than only from a 'drain' event.
+        this.paused = false
+        this.clearStallTimer()
+      } else {
+        this.paused = true
+        this.armStallTimer()
+      }
     } catch {
       // Ignore write errors (client disconnected)
       if (this.reply.raw.destroyed) {
@@ -795,6 +835,28 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
     const lastEventIdHeader = request.headers['last-event-id']
     const lastEventId = Array.isArray(lastEventIdHeader) ? lastEventIdHeader[0] : lastEventIdHeader
 
+    // Issue #666: from here on, StreamClient writes SSE frames straight to
+    // `reply.raw` and keeps the connection open long after this handler's
+    // own promise resolves — `start()` resolves as soon as the first frame
+    // is written, not when the client disconnects. reply.hijack() is the
+    // documented way to tell Fastify a route has taken over the raw
+    // response and opt out of its own send/onSend lifecycle once the
+    // handler returns.
+    //
+    // Investigation: under the Fastify 5.1.x this project pins, omitting
+    // hijack() here does not currently misbehave — fastify/lib/wrap-thenable.js
+    // already skips its own `reply.send(undefined)` whenever
+    // `reply.raw.headersSent` is true, and start() always writes at least
+    // one frame (the "Connected" message) synchronously, before any
+    // `await`, so headers are already sent by the time its promise
+    // resolves. hijack() is added anyway: it is the explicit, intended
+    // signal for this handoff rather than relying on that internal
+    // check, which is not part of Fastify's public contract and could
+    // change in a future version. Called after every capacity-check early
+    // return above, which still rely on Fastify's own reply.code().send()
+    // lifecycle to serialize their JSON bodies normally.
+    reply.hijack()
+
     let streamClient: StreamClient | null = null
 
     try {
@@ -878,8 +940,16 @@ export async function notifyStreamClients(
 ): Promise<void> {
   try {
     const payloadJson = payload ? JSON.stringify(payload) : ''
-    // `NOTIFY` does not accept bind parameters; pg_notify() does, and is
-    // equally transactional (delivered on commit).
+    const byteLength = Buffer.byteLength(payloadJson, 'utf8')
+    if (byteLength > PG_NOTIFY_MAX_PAYLOAD_BYTES) {
+      notificationFailureCount += 1
+      logger.error('NOTIFY payload exceeds size limit; refusing', {
+        channel,
+        byteLength,
+        limitBytes: PG_NOTIFY_MAX_PAYLOAD_BYTES,
+      })
+      return
+    }
     await client.query('SELECT pg_notify($1, $2)', [channel, payloadJson])
   } catch (err) {
     // Log but don't throw — notification failure shouldn't break the indexer
