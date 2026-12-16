@@ -5,8 +5,9 @@ import { namedFields, type DecodedEvent } from '../stellar/events.js'
 import { DERIVED_TABLES, resetDaoTotals } from './derived-tables.js'
 import { reindexRunsCounter, reindexDurationHistogram } from '../api/metrics.js'
 import { logger } from '../lib/logger.js'
-import { notifyStreamClientsAfterCommit, type StreamChannel } from '../api/stream.js'
+import { notifyStreamClientsAfterCommit, STREAM_CHANNELS, type StreamChannel } from '../api/stream.js'
 import { createHistoryCache } from '../api/history-cache.js'
+import { invalidateCache, invalidateMembersListCache, memberSummaryCacheKey } from '../cache/redis.js'
 
 // Advisory lock held only for the duration of a reindex/replay fold —
 // distinct from MIGRATION_LOCK_KEY (src/db/migrate.ts, released as soon as
@@ -64,6 +65,16 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
   // event, and doing so on the transaction's own connection risks the same
   // "failure poisons the transaction" problem the live fold path had.
   const touchedChannels = new Set<StreamChannel>()
+  // Issue #576: addresses whose `/api/members/:address/summary` Redis cache
+  // entry must be invalidated once this rebuild commits — gathered for free
+  // while replaying the raw log below, so no separate `SELECT address FROM
+  // members` pass is needed purely for invalidation. Scoped to exactly the
+  // symbols that touch cached member state (STREAM_CHANNELS.members —
+  // joined/exited/staked/unstaked/claimed), matching the live fold path's
+  // invalidateMemberCachesAfterCommit (src/indexer/poller.ts) and its
+  // accepted imprecision: loan/treasury events that also affect a member's
+  // summary are not tracked here either, same as there.
+  const touchedMemberAddresses = new Set<string>()
 
   try {
     const lockRes = await client.query<{ pg_try_advisory_lock: boolean }>(
@@ -115,7 +126,12 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
       }
       const channel = await applyEvent(client, ev)
       if (channel) {
-        for (const ch of Array.isArray(channel) ? channel : [channel]) touchedChannels.add(ch)
+        const channels = Array.isArray(channel) ? channel : [channel]
+        for (const ch of channels) touchedChannels.add(ch)
+        if (channels.includes(STREAM_CHANNELS.members)) {
+          const address = ev.fields?.member
+          if (typeof address === 'string' && address) touchedMemberAddresses.add(address)
+        }
       }
 
       const processed = index + 1
@@ -197,6 +213,16 @@ export async function reindexFromEventLog(): Promise<{ events: number }> {
 
   const historyCache = createHistoryCache()
   await historyCache.invalidate()
+
+  // Issue #576: a rebuild re-derives every member's contribution/stake/
+  // has_active_loan/etc. from scratch, which can legitimately differ from
+  // whatever was cached before it — invalidate every affected address's
+  // summary cache (and the members-list cache, since membership itself may
+  // have changed) so no stale pre-rebuild value can outlive it.
+  if (touchedMemberAddresses.size > 0) {
+    await invalidateMembersListCache()
+    await invalidateCache(...[...touchedMemberAddresses].map(memberSummaryCacheKey))
+  }
 
   return { events: eventCount }
 }
