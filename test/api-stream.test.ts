@@ -189,6 +189,29 @@ describe('API: /api/stream', () => {
     third.resume()
   })
 
+  it('a concurrent burst at cold start never exceeds STREAM_MAX_CONNECTIONS (issue #663)', async () => {
+    streamLimits.maxConnections = 3
+    streamLimits.maxConnectionsPerIp = 100
+    await shutdownSharedListener()
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    const address = app.server.address()
+    if (!address || typeof address === 'string') throw new Error('expected TCP address')
+    const base = `http://127.0.0.1:${address.port}`
+    const http = await import('node:http')
+    const openOne = () =>
+      new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+        const req = http.get(`${base}/api/stream`, (res) => resolve(res))
+        req.on('error', reject)
+      })
+    const BURST = 10
+    const responses = await Promise.all(Array.from({ length: BURST }, () => openOne()))
+    const admitted = responses.filter((res) => res.statusCode === 200)
+    const rejected = responses.filter((res) => res.statusCode === 503)
+    expect(admitted.length).toBeLessThanOrEqual(streamLimits.maxConnections)
+    expect(admitted.length + rejected.length).toBe(BURST)
+    for (const res of responses) res.destroy()
+  })
+
   it('exposes connectedStreams on GET /api/stats (issue #156)', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/stats' })
     expect(res.statusCode).toBe(200)
