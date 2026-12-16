@@ -56,6 +56,35 @@ export default defineConfig({
           branches: 75,
           statements: 70,
         },
+        // Issue #573: src/stellar/** (event decoding, reorg-detection RPC
+        // calls) and src/db/** (migration runner/policy, connection pool)
+        // were tracked in CI's own "Coverage summary" job-summary table
+        // (.github/workflows/ci.yml) but had no enforced floor, silently
+        // falling back to the aggregate one above despite being
+        // money-/data-integrity-adjacent like src/indexer/**. Values below
+        // are set from measured coverage on adoption (never above it, so
+        // this doesn't itself start failing CI) and may be raised later.
+        'src/stellar/**': {
+          lines: 85,
+          functions: 75,
+          branches: 80,
+          statements: 85,
+        },
+        'src/db/**': {
+          lines: 80,
+          functions: 70,
+          branches: 40,
+          statements: 75,
+        },
+        // src/cache/** (Redis read-through cache) and src/lib/** (the
+        // structured logger) deliberately get no entry here yet: both
+        // currently show misleadingly low coverage because their own
+        // dedicated suites (test/cache/redis.test.ts; test/logger.test.ts,
+        // test/lib/logger.test.ts) are presently failing for reasons
+        // unrelated to this issue, so a threshold set from that number
+        // would either be wrong (too low once those are fixed) or risk
+        // failing CI the moment they are. Left under the aggregate floor
+        // until those suites pass again and a trustworthy number exists.
       },
     },
   },

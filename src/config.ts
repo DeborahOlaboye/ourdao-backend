@@ -316,6 +316,15 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // Weekly by default — vacuuming is comparatively rare maintenance, not a
     // hot-path concern; configurable for operators who want it tighter.
     intervalMs: int(env, 'MAINTENANCE_INTERVAL_MS', 7 * 24 * 60 * 60 * 1000),
+    // How many days a resolved failed_events row is kept before
+    // delete_expired_failed_events() (src/db/schema.sql) prunes it. The
+    // function reads this from the `app.failed_events_retention_days`
+    // Postgres GUC, which the maintenance pass below sets for its session
+    // from this value before calling the function (issue #578 — previously
+    // this env var was documented but never actually wired up, so the GUC
+    // was always unset and the function silently used its hardcoded 30-day
+    // fallback).
+    failedEventsRetentionDays: positiveInt(env, 'FAILED_EVENTS_RETENTION_DAYS', 30),
   },
   otel: {
     // Issue #288: tracing is opt-in — most local/dev/test runs have no OTLP
