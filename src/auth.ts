@@ -1,5 +1,5 @@
 import { Keypair, StrKey, MuxedAccount } from '@stellar/stellar-sdk'
-import { logger, formatAddress } from './lib/logger.js'
+import { logger } from './lib/logger.js'
 import { randomBytes } from 'crypto'
 import type { Pool } from 'pg'
 import { config } from './config.js'
