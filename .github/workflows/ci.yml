@@ -55,8 +55,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Issue #547: wraps the same `npm audit --audit-level=high` check with
+      # `.nsprc.cjs`'s documented, expiring allowlist (see
+      # docs/DEPENDENCY-LICENSES.md's "npm-audit allowlist" section) — the
+      # transitive-dependency equivalent of `.trivyignore` for Trivy's
+      # container scan below.
       - name: Audit dependencies
-        run: npm audit --audit-level=high
+        run: npm run audit:npm
 
       - name: Lint
         run: npm run lint

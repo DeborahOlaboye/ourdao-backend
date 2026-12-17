@@ -27,6 +27,7 @@
     "openapi:generate": "tsx scripts/generate-openapi-spec.ts",
     "openapi:validate": "npm run openapi:generate && git diff --exit-code openapi.json",
     "license:check": "tsx scripts/check-licenses.ts",
+    "audit:npm": "better-npm-audit audit --level high --require-notes --require-expiry",
     "audit:schema-drift": "tsx scripts/audit-schema-drift.ts",
     "check:migrations": "tsx scripts/check-sequential-migrations.ts",
     "clean:test-schemas": "tsx scripts/clean-test-schemas.ts"
@@ -58,6 +59,7 @@
     "@types/node": "^20.14.0",
     "@types/pg": "^8.11.10",
     "@vitest/coverage-v8": "^4.1.12",
+    "better-npm-audit": "^4.2.2",
     "eslint": "^10.8.0",
     "license-checker": "^25.0.1",
     "tsx": "^4.19.2",
