@@ -4,6 +4,7 @@ import { buildServer } from '../src/api/server.js'
 import { closeDb, resetDb } from './db.js'
 import { pool } from '../src/db/index.js'
 import {
+  computeReconnectDelayMs,
   knownLedger,
   resetConnectedStreamsForTests,
   sharedListenerReconnect,
@@ -172,5 +173,85 @@ describe('API: shared listener auto-reconnect (issue #370)', () => {
 
     const now = await listenerPids()
     expect(now.filter((p) => !before.includes(p))).toEqual([])
+  })
+
+  it('shutdown() completes without hanging when called immediately after a disconnect, before the teardown settles', async () => {
+    const before = await listenerPids()
+    const own = await startListener(before)
+
+    await pool.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [own])
+
+    const outcome = await Promise.race([
+      shutdownSharedListener().then(() => 'done' as const),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5_000)),
+    ])
+    expect(outcome).toBe('done')
+
+    const secondOutcome = await Promise.race([
+      shutdownSharedListener().then(() => 'done' as const),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5_000)),
+    ])
+    expect(secondOutcome).toBe('done')
+
+    const now = await listenerPids()
+    expect(now.filter((p) => !before.includes(p))).toEqual([])
+  })
+
+  it('closes a reconnect connection that is already connect()ing when shutdown() starts, instead of leaking it', async () => {
+    const before = await listenerPids()
+    const own = await startListener(before)
+
+    sharedListenerReconnect.initialMs = 1
+    sharedListenerReconnect.maxMs = 5
+
+    await pool.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [own])
+    await new Promise((r) => setTimeout(r, 60))
+
+    await shutdownSharedListener()
+
+    await waitFor(async () => {
+      const now = await listenerPids()
+      return now.filter((p) => !before.includes(p)).length === 0 ? true : undefined
+    })
+  })
+})
+
+describe('computeReconnectDelayMs jitter (issue #552)', () => {
+  const original = { ...sharedListenerReconnect }
+
+  afterEach(() => {
+    Object.assign(sharedListenerReconnect, original)
+  })
+
+  it('always stays within [0, maxMs] across attempts', () => {
+    sharedListenerReconnect.initialMs = 100
+    sharedListenerReconnect.maxMs = 1_000
+    for (let attempt = 0; attempt < 10; attempt++) {
+      for (let i = 0; i < 50; i++) {
+        const delay = computeReconnectDelayMs(attempt)
+        expect(delay).toBeGreaterThanOrEqual(0)
+        expect(delay).toBeLessThanOrEqual(sharedListenerReconnect.maxMs)
+      }
+    }
+  })
+
+  it('still respects a shrunk initialMs/maxMs the way tests rely on', () => {
+    sharedListenerReconnect.initialMs = 50
+    sharedListenerReconnect.maxMs = 200
+    for (let i = 0; i < 50; i++) {
+      const delay = computeReconnectDelayMs(0)
+      expect(delay).toBeGreaterThanOrEqual(0)
+      expect(delay).toBeLessThanOrEqual(50)
+    }
+  })
+
+  it('is randomized rather than a fixed value for the same attempt', () => {
+    sharedListenerReconnect.initialMs = 1_000
+    sharedListenerReconnect.maxMs = 30_000
+    const delays = new Set<number>()
+    for (let i = 0; i < 20; i++) {
+      delays.add(computeReconnectDelayMs(3))
+    }
+    expect(delays.size).toBeGreaterThan(1)
   })
 })

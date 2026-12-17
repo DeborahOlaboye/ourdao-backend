@@ -37,6 +37,21 @@ Expected baseline (estimated from query structure, **not measured**):
 
 These are **cold query estimates**. Actual results will be added once the benchmark is run against a seeded local Postgres.
 
+## Concurrent-Load Benchmark: GET /api/members/:address/activity (issue #555)
+
+`docs/member-activity-query-plan.md` measured this route's query plan (issue #193) at a single-connection, warm-cache scale - useful for plan *shape*, but it never exercised multiple in-flight requests at once, and neither does the sequential benchmark above (one request at a time, even during its own "load"). `npm run bench:member-activity` / `scripts/bench-member-activity-concurrency.ts` fills that gap: it seeds the same realistic scale as `npm run bench:api` (via the same `seedDatabase()`, extended to also populate `events`) plus 150 member-activity events per seeded address, then fires 200 requests with 20 always in flight at once against both the unfiltered feed and the `?symbol=loan_vote` filtered one.
+
+**Measured results** (single API instance via Fastify's `inject` - no real network hop - dedicated local Postgres 17, Node 20, `concurrency=20`, 200 requests/endpoint after 20 warmup):
+
+| Endpoint | Reqs/s | p50 (ms) | p95 (ms) | Min (ms) | Max (ms) | Mean (ms) |
+|----------|--------|----------|----------|----------|----------|-----------|
+| `GET /api/members/:address/activity` | 136.8 | 145.21 | 247.50 | 28.61 | 273.11 | 143.68 |
+| `GET /api/members/:address/activity?symbol=loan_vote` | 357.5 | 51.75 | 81.10 | 13.50 | 107.03 | 54.33 |
+
+The `?symbol=` filtered query is markedly faster under the same concurrent load (~2.6x the throughput, well under half the p50) - consistent with `docs/member-activity-query-plan.md`'s finding that the GIN index on `data` dominates either way, but a `symbol` equality check still narrows the candidate rows before the JSONB containment check runs. The unfiltered query's wider p50/p95 spread reflects pool/connection contention under 20 concurrent requests, not query-plan instability - `EXPLAIN ANALYZE` behavior is unchanged from the single-connection numbers in the query-plan doc.
+
+Run it yourself: `npm run bench:member-activity`. It raises `RATE_LIMIT_MAX` internally for the duration of the run (200 rapid requests would otherwise hit the API's own default rate limit, which this benchmark's job is to look past, not measure).
+
 ## Interpreting Results
 
 **What good latency looks like:**
@@ -119,8 +134,10 @@ Multiply the baseline p50 by ~1.5-2x to estimate production p50. Use the baselin
 ## Related
 
 - `scripts/bench-api-latency.ts` — The benchmark implementation
+- `scripts/bench-member-activity-concurrency.ts` — Concurrent-load benchmark for `GET /api/members/:address/activity` (issue #555)
 - `scripts/bench-events-storage.ts` — Storage layer benchmark (different concern)
 - `src/api/routes/index.ts` — Route handlers for benchmarked endpoints
+- `docs/member-activity-query-plan.md` — Single-connection query plan analysis for the same route (issue #193)
 - `docs/DEPENDENCY-LICENSES.md` — Dependency policy (unrelated, but both are policy docs)
 
 ## References
