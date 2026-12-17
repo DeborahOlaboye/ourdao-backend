@@ -4,6 +4,7 @@ import { NonceStoreCapacityError, PostgresNonceStore, authenticateRequest } from
 import { pool, query, queryOne } from '../src/db/index.js'
 import { closeDb, resetDb } from './db.js'
 import { config } from '../src/config.js'
+import { nonceStoreSizeGauge } from '../src/api/metrics.js'
 
 describe('PostgresNonceStore', () => {
   let store: PostgresNonceStore
@@ -230,5 +231,107 @@ describe('PostgresNonceStore', () => {
     )
 
     await expect(store.issue(address)).rejects.toBeInstanceOf(NonceStoreCapacityError)
+  })
+})
+
+describe('PostgresNonceStore capacity observability (issue #551)', () => {
+  let store: PostgresNonceStore
+  let warnings: string[]
+  const originalMaxEntries = config.db.nonceMaxEntries
+  const originalRatio = config.db.nonceHighWaterMarkRatio
+
+  beforeEach(async () => {
+    await resetDb()
+    // auth_nonces isn't in resetDb()'s truncate list (see test/db.ts), so
+    // clear it explicitly: these tests assert on exact row counts against
+    // configured thresholds and must start from empty.
+    await query('DELETE FROM auth_nonces')
+    warnings = []
+    store = new PostgresNonceStore(pool, {
+      debug: () => {},
+      info: () => {},
+      error: () => {},
+      warn: (msg: string) => warnings.push(msg),
+    })
+  })
+
+  afterEach(async () => {
+    await store.shutdown()
+    await closeDb()
+    Object.assign(config.db, { nonceMaxEntries: originalMaxEntries, nonceHighWaterMarkRatio: originalRatio })
+  })
+
+  async function seedUnexpiredNonces(count: number): Promise<void> {
+    await query(
+      `INSERT INTO auth_nonces (nonce, address, expires_at)
+       SELECT 'seed-' || n, 'GBJCHUKZMTFSLOMNC7P4TS4VJJBTCYL3AESFVNUN3AHYJRULJLW7AUWQ', now() + interval '1 hour'
+       FROM generate_series(1, $1::int) AS n`,
+      [count]
+    )
+  }
+
+  it('updates nonceStoreSizeGauge to the current unexpired row count on each sweep', async () => {
+    await seedUnexpiredNonces(7)
+
+    await store.runCleanupSweepForTests()
+
+    const metricsText = await nonceStoreSizeGauge.get()
+    expect(metricsText.values[0]?.value).toBe(7)
+  })
+
+  it('excludes expired rows from the gauge', async () => {
+    await seedUnexpiredNonces(3)
+    await query(
+      `INSERT INTO auth_nonces (nonce, address, expires_at)
+       VALUES ('expired-1', 'GBJCHUKZMTFSLOMNC7P4TS4VJJBTCYL3AESFVNUN3AHYJRULJLW7AUWQ', now() - interval '1 second')`
+    )
+
+    await store.runCleanupSweepForTests()
+
+    const metricsText = await nonceStoreSizeGauge.get()
+    expect(metricsText.values[0]?.value).toBe(3)
+  })
+
+  it('warns once when size crosses nonceHighWaterMarkRatio of nonceMaxEntries, not on every sweep', async () => {
+    Object.assign(config.db, { nonceMaxEntries: 10, nonceHighWaterMarkRatio: 0.8 })
+    await seedUnexpiredNonces(8)
+
+    await store.runCleanupSweepForTests()
+    await store.runCleanupSweepForTests()
+    await store.runCleanupSweepForTests()
+
+    const crossingWarnings = warnings.filter((w) => w.includes('crossed'))
+    expect(crossingWarnings.length).toBe(1)
+    expect(crossingWarnings[0]).toContain('80%')
+    expect(crossingWarnings[0]).toContain('NONCE_MAX_ENTRIES')
+  })
+
+  it('does not warn while below the high-water mark', async () => {
+    Object.assign(config.db, { nonceMaxEntries: 10, nonceHighWaterMarkRatio: 0.8 })
+    await seedUnexpiredNonces(5)
+
+    await store.runCleanupSweepForTests()
+
+    expect(warnings.filter((w) => w.includes('crossed'))).toEqual([])
+  })
+
+  it('warns again after dropping back below the mark and re-crossing it', async () => {
+    Object.assign(config.db, { nonceMaxEntries: 10, nonceHighWaterMarkRatio: 0.8 })
+    await seedUnexpiredNonces(9)
+    await store.runCleanupSweepForTests()
+    expect(warnings.filter((w) => w.includes('crossed')).length).toBe(1)
+
+    await query(`DELETE FROM auth_nonces WHERE nonce LIKE 'seed-%'`)
+    await query(
+      `INSERT INTO auth_nonces (nonce, address, expires_at)
+       SELECT 'seed2-' || n, 'GBJCHUKZMTFSLOMNC7P4TS4VJJBTCYL3AESFVNUN3AHYJRULJLW7AUWQ', now() + interval '1 hour'
+       FROM generate_series(1, 2) AS n`
+    )
+    await store.runCleanupSweepForTests()
+
+    await seedUnexpiredNonces(9)
+    await store.runCleanupSweepForTests()
+
+    expect(warnings.filter((w) => w.includes('crossed')).length).toBe(2)
   })
 })

@@ -3,6 +3,7 @@ import { logger } from './lib/logger.js'
 import { randomBytes } from 'crypto'
 import type { Pool } from 'pg'
 import { config } from './config.js'
+import { nonceStoreSizeGauge } from './api/metrics.js'
 
 /** Hex width of the millisecond timestamp prefix (12 digits holds epoch ms until year 10889). */
 export const NONCE_TIMESTAMP_HEX_LEN = 12
@@ -373,6 +374,12 @@ export class PostgresNonceStore implements NonceStore {
   // Background timer, not tied to any one request — falls back to this
   // base logger (e.g. `app.log`) rather than the per-call logger `issue()` gets.
   private readonly logger?: AuthLogger
+  // Issue #551: only warn once per crossing, not on every sweep while the
+  // store stays above the high-water mark — otherwise an operator who left
+  // the store sitting above the threshold would get one warn log per
+  // NONCE_SWEEP_INTERVAL_MS forever. Reset once the size drops back below it,
+  // so a later crossing warns again.
+  private highWaterMarkCrossed = false
 
   constructor(pool: Pool, logger?: AuthLogger) {
     this.pool = pool
@@ -384,21 +391,59 @@ export class PostgresNonceStore implements NonceStore {
 
   private startCleanup(): void {
     this.cleanupTimer = setInterval(() => {
-      void (async () => {
-        try {
-          await this.pool.query(
-            `DELETE FROM auth_nonces WHERE expires_at <= now()`
-          )
-        } catch (error) {
-          // Log but don't throw - cleanup failure shouldn't crash the process
-          this.logger?.warn(`[auth] expired-nonce cleanup failed: ${(error as Error).message}`)
-        }
-      })()
+      void this.runCleanupSweep()
     }, this.cleanupIntervalMs)
     // Unref the timer so it doesn't prevent graceful shutdown
     if (this.cleanupTimer.unref) {
       this.cleanupTimer.unref()
     }
+  }
+
+  /**
+   * Deletes expired rows, then (issue #551) observes the resulting size —
+   * piggybacking on this existing sweep rather than adding a separate poll —
+   * updating `nonceStoreSizeGauge` and warning once the first time the store
+   * crosses `nonceHighWaterMarkRatio` of `NONCE_MAX_ENTRIES`, ahead of
+   * actually hitting that limit and starting to reject issuance with
+   * NonceStoreCapacityError.
+   */
+  private async runCleanupSweep(): Promise<void> {
+    try {
+      await this.pool.query(
+        `DELETE FROM auth_nonces WHERE expires_at <= now()`
+      )
+    } catch (error) {
+      // Log but don't throw - cleanup failure shouldn't crash the process
+      this.logger?.warn(`[auth] expired-nonce cleanup failed: ${(error as Error).message}`)
+      return
+    }
+
+    try {
+      const result = await this.pool.query<{ count: string }>(
+        `SELECT COUNT(*) AS count FROM auth_nonces WHERE expires_at > now()`
+      )
+      const size = Number(result.rows[0]?.count ?? 0)
+      nonceStoreSizeGauge.set(size)
+
+      const highWaterMark = config.db.nonceMaxEntries * config.db.nonceHighWaterMarkRatio
+      if (size >= highWaterMark) {
+        if (!this.highWaterMarkCrossed) {
+          this.highWaterMarkCrossed = true
+          this.logger?.warn(
+            `[auth] nonce store size ${size} has crossed ${Math.round(config.db.nonceHighWaterMarkRatio * 100)}% of NONCE_MAX_ENTRIES (${config.db.nonceMaxEntries}) - approaching capacity`
+          )
+        }
+      } else {
+        this.highWaterMarkCrossed = false
+      }
+    } catch (error) {
+      this.logger?.warn(`[auth] nonce store size check failed: ${(error as Error).message}`)
+    }
+  }
+
+  /** Test-only: run one cleanup+observability sweep immediately, bypassing the timer. */
+  async runCleanupSweepForTests(): Promise<void> {
+    await this.runCleanupSweep()
   }
 
   async shutdown(): Promise<void> {

@@ -103,3 +103,16 @@ export const dbPoolIdleClientErrorsTotal = new Counter({
   help: 'Count of errors emitted by idle pool clients',
   registers: [register],
 })
+
+/**
+ * Issue #551: current count of unexpired rows in auth_nonces, updated on
+ * PostgresNonceStore's existing cleanup-sweep interval (not a separate
+ * poll). Lets an operator watch the nonce store approach NONCE_MAX_ENTRIES
+ * well before it starts actually rejecting new challenge requests with
+ * NonceStoreCapacityError.
+ */
+export const nonceStoreSizeGauge = new Gauge({
+  name: 'ourdao_nonce_store_size',
+  help: 'Current number of unexpired rows in auth_nonces',
+  registers: [register],
+})

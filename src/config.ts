@@ -39,6 +39,21 @@ export function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: n
   return fallback
 }
 
+/**
+ * A ratio in (0, 1] - e.g. a high-water-mark fraction of a hard capacity
+ * limit. Falls back to the default on anything outside that range (issue
+ * #551): 0 would fire the alert on every sweep, and anything above 1 could
+ * never fire before the hard limit itself rejects requests.
+ */
+export function ratio(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const v = env[name]
+  if (v === undefined || v === '') return fallback
+  const n = Number(v.trim())
+  if (Number.isFinite(n) && n > 0 && n <= 1) return n
+  console.warn(`[config] Invalid ${name}: expected a number in (0, 1] - falling back to ${fallback}.`)
+  return fallback
+}
+
 export function bool(env: NodeJS.ProcessEnv, name: string, fallback = false): boolean {
   const v = env[name]
   if (v === undefined || v === '') return fallback
@@ -215,6 +230,10 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     nonceTtlMs: int(env, 'NONCE_TTL_MS', 5 * 60 * 1000),
     nonceMaxEntries: positiveInt(env, 'NONCE_MAX_ENTRIES', 10000),
     nonceSweepIntervalMs: int(env, 'NONCE_SWEEP_INTERVAL_MS', 60 * 1000),
+    // Issue #551: fraction of nonceMaxEntries at which PostgresNonceStore
+    // warns that the nonce store is approaching capacity, ahead of actually
+    // hitting it and starting to reject new challenge requests.
+    nonceHighWaterMarkRatio: ratio(env, 'NONCE_HIGH_WATER_MARK_RATIO', 0.8),
     // Issue #152: explicit request-pool size instead of relying on
     // node-postgres's implicit default (also 10). Made explicit — and
     // configurable — now that /api/stream no longer takes a connection per

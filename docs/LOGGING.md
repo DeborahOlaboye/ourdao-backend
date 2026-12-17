@@ -55,6 +55,7 @@ whole line (fields are appended and wording may gain detail).
 | `[auth] signature verification failed` | `warn` | An authentication attempt with an invalid signature. Normal for misconfigured clients; repeated failures from one IP may indicate an attack. |
 | `[stream] client error` | `error` | A Server-Sent Events stream client encountered an error. Client will reconnect. |
 | `[rpc] ... exhausted rate-limit retry budget` | `error` | Soroban RPC stayed rate-limited (429) through every retry attempt and `withRateLimitRetry` gave up — distinct from the per-attempt `[rpc] ... rate-limited (429), retrying in ...` warning below it, and a stronger signal than the caller's generic `[indexer] poll error`: this specific line means the RPC endpoint is sustained-rate-limiting, not just a brief blip. |
+| `[auth] nonce store size ... has crossed ...% of NONCE_MAX_ENTRIES` | `warn` | The nonce store is approaching `NONCE_MAX_ENTRIES` (issue #551). Fires once per crossing - see the `ourdao_nonce_store_size` gauge on `/metrics` for the live count, and `NONCE_HIGH_WATER_MARK_RATIO` for the threshold. Investigate before it starts rejecting new challenges with `NonceStoreCapacityError`. |
 
 The `/ready` endpoint's `indexer_stale` response is the HTTP-visible twin of
 the freshness signal — it is not a log line, but it is alertable the same way
