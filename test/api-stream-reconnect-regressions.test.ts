@@ -129,51 +129,63 @@ describe('API: shared listener reconnect regressions (issue #550)', () => {
     })
   })
 
-  it('a NOTIFY sent while no listener is connected is lost, not queued or redelivered (fire-and-forget per docs/REALTIME-NOTIFICATIONS.md)', async () => {
-    const before = await listenerPids()
-    const own = await startListener(before)
+  it(
+    'a NOTIFY sent while no listener is connected is lost, not queued or redelivered (fire-and-forget per docs/REALTIME-NOTIFICATIONS.md)',
+    async () => {
+      const before = await listenerPids()
+      const own = await startListener(before)
 
-    await waitFor(async () => {
-      await notify(1000)
-      return knownLedger.value === 1000 ? true : undefined
-    })
+      await waitFor(async () => {
+        await notify(1000)
+        return knownLedger.value === 1000 ? true : undefined
+      })
 
-    // Widen the reconnect gap so there's room to act inside it.
-    sharedListenerReconnect.initialMs = 2_000
-    sharedListenerReconnect.maxMs = 2_000
+      // Widen the reconnect gap so there's room to act inside it.
+      sharedListenerReconnect.initialMs = 2_000
+      sharedListenerReconnect.maxMs = 2_000
 
-    await pool.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [own])
+      await pool.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [own])
 
-    // Wait for the dead connection's own error handler to run (it sets
-    // this.client = null and only then schedules the reconnect timer) —
-    // i.e. confirm the old listener pid is actually gone — without yet
-    // waiting for a new one, so the NOTIFY below lands in the real gap.
-    await waitFor(async () => {
-      const now = await listenerPids()
-      return now.some((p) => own.includes(p)) ? undefined : true
-    })
+      // Wait for the dead connection's own error handler to run (it sets
+      // this.client = null and only then schedules the reconnect timer) —
+      // i.e. confirm the old listener pid is actually gone — without yet
+      // waiting for a new one, so the NOTIFY below lands in the real gap.
+      await waitFor(async () => {
+        const now = await listenerPids()
+        return now.some((p) => own.includes(p)) ? undefined : true
+      })
 
-    // Nobody is LISTENing right now: Postgres drops this NOTIFY on the
-    // floor. This is the fire-and-forget behavior
-    // docs/REALTIME-NOTIFICATIONS.md documents as expected and acceptable,
-    // not a bug to fix here.
-    await notify(1001)
-    await new Promise((r) => setTimeout(r, 300))
-    expect(knownLedger.value).toBe(1000)
+      // Nobody is LISTENing right now: Postgres drops this NOTIFY on the
+      // floor. This is the fire-and-forget behavior
+      // docs/REALTIME-NOTIFICATIONS.md documents as expected and acceptable,
+      // not a bug to fix here.
+      await notify(1001)
+      await new Promise((r) => setTimeout(r, 300))
+      expect(knownLedger.value).toBe(1000)
 
-    // Once reconnected (scheduleReconnect's timer fires at initialMs, well
-    // after the above), normal delivery resumes — the gap doesn't leave the
-    // listener permanently broken.
-    await waitFor(
-      async () => {
+      // Once reconnected (scheduleReconnect's timer fires at up to maxMs,
+      // well after the above — issue #552 added full jitter to that delay,
+      // so it's no longer exactly initialMs), normal delivery resumes — the
+      // gap doesn't leave the listener permanently broken. A new pid
+      // existing doesn't itself prove its LISTEN is registered yet
+      // (connect() seeds the cursor first), so this retries notify(1002)
+      // rather than sending it once right after the pid appears — and both
+      // waits are generous because issue #554 made shutdown() in afterEach
+      // actually wait out any in-flight reconnect from a previous test
+      // instead of racing past it, which is more correct but can add real
+      // latency under load.
+      await waitFor(async () => {
         const now = await listenerPids()
         return now.some((p) => !before.includes(p) && !own.includes(p)) ? true : undefined
-      },
-      4_000
-    )
-    await waitFor(async () => {
-      await notify(1002)
-      return knownLedger.value === 1002 ? true : undefined
-    })
-  })
+      }, 10_000)
+      await waitFor(async () => {
+        await notify(1002)
+        return knownLedger.value === 1002 ? true : undefined
+      }, 10_000)
+    },
+    // Needs more than the default testTimeout (10s, vitest.config.ts): the
+    // two waitFor()s above are 10s each - see their own comment for why
+    // they're that wide (issues #552/#554 changed SharedListener's timing).
+    25_000
+  )
 })
