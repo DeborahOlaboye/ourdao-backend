@@ -41,8 +41,20 @@ async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): P
         typeof err.message === 'string' &&
         (err.message.includes('429') || err.message.toLowerCase().includes('rate limit'))
 
-      if (!isRateLimit || attempt === MAX_RETRIES) {
-        // Not a rate limit error, or we've exhausted retries
+      if (!isRateLimit) {
+        throw err
+      }
+
+      if (attempt === MAX_RETRIES) {
+        // Issue #548: distinct, higher-severity line marking that the retry
+        // budget itself was exhausted — without this, the caller's generic
+        // "poll error" log is indistinguishable from any other RPC failure,
+        // so an operator can't tell "brief rate-limit blip" from "sustained
+        // rate limiting" without manually counting the per-attempt warnings
+        // above.
+        console.error(
+          `[rpc] ${operation} exhausted rate-limit retry budget: giving up after ${attempt + 1} attempt(s) (${MAX_RETRIES} retries)`
+        )
         throw err
       }
 
