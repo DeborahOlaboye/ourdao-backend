@@ -25,6 +25,20 @@ export function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: numb
   return fallback
 }
 
+/**
+ * An `int` that must not be negative, but — unlike `positiveInt` — allows
+ * `0` through for the handful of settings that document it as a deliberate
+ * "disables this feature" sentinel (e.g. `HTTP_REQUEST_TIMEOUT_MS=0`,
+ * `DB_STATEMENT_TIMEOUT_MS=0`). A negative value is never meaningful for any
+ * of these (issue #568) and falls back to the documented default.
+ */
+export function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const value = int(env, name, fallback)
+  if (value >= 0) return value
+  console.warn(`[config] Invalid ${name}: expected a non-negative integer — falling back to ${fallback}.`)
+  return fallback
+}
+
 export function bool(env: NodeJS.ProcessEnv, name: string, fallback = false): boolean {
   const v = env[name]
   if (v === undefined || v === '') return fallback
@@ -135,7 +149,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     port: int(env, 'PORT', 4000),
     host: str(env, 'HOST', '0.0.0.0'),
     corsOrigin: parseCorsOrigin(env.CORS_ORIGIN),
-    rateLimitMax: int(env, 'RATE_LIMIT_MAX', 100),
+    rateLimitMax: positiveInt(env, 'RATE_LIMIT_MAX', 100),
     rateLimitWindowMs: int(env, 'RATE_LIMIT_WINDOW_MS', 60_000),
     rateLimitEventsMax: int(env, 'RATE_LIMIT_EVENTS_MAX', 30),
     trustProxy: str(env, 'TRUST_PROXY', 'false'),
@@ -145,7 +159,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // signal alike — are then at most this stale, which is well under
     // INDEXER_STALE_AFTER_MS. In-process only: with more than one API
     // instance they may briefly disagree.
-    statsCacheMs: int(env, 'STATS_CACHE_MS', 5_000),
+    statsCacheMs: nonNegativeInt(env, 'STATS_CACHE_MS', 5_000),
     // Aggregate stats are intentionally lower priority than ordinary reads.
     // Do not queue concurrent recomputations: a full slot sheds immediately
     // so members, proposals, and loan reads keep a connection available.
@@ -156,8 +170,8 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // LISTEN connection), but still cost a socket/file descriptor and a
     // small amount of memory each, so these caps remain the real resource
     // bound (the request rate limiter only covers connection attempts).
-    streamMaxConnections: int(env, 'STREAM_MAX_CONNECTIONS', 100),
-    streamMaxConnectionsPerIp: int(env, 'STREAM_MAX_CONNECTIONS_PER_IP', 10),
+    streamMaxConnections: positiveInt(env, 'STREAM_MAX_CONNECTIONS', 100),
+    streamMaxConnectionsPerIp: positiveInt(env, 'STREAM_MAX_CONNECTIONS_PER_IP', 10),
     streamIdleTimeoutMs: int(env, 'STREAM_IDLE_TIMEOUT_MS', 60_000),
     streamRetryAfterSeconds: int(env, 'STREAM_RETRY_AFTER_SECONDS', 30),
     // Pino log level for the Fastify server (fatal, error, warn, info, debug, trace, silent).
@@ -179,18 +193,18 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // Max request body. The API is read-only — the only non-GET routes are
     // two body-less PATCHes — so Fastify's 1 MiB default is far more than
     // any legitimate request needs.
-    bodyLimitBytes: int(env, 'HTTP_BODY_LIMIT_BYTES', 16 * 1024),
+    bodyLimitBytes: positiveInt(env, 'HTTP_BODY_LIMIT_BYTES', 16 * 1024),
     // Max time to receive a *complete request* (headers and body) — not the
     // response, so long-lived SSE streams are unaffected. Without it a client
     // can dribble a partial request and hold a socket forever. `0` disables.
-    requestTimeoutMs: int(env, 'HTTP_REQUEST_TIMEOUT_MS', 30_000),
+    requestTimeoutMs: nonNegativeInt(env, 'HTTP_REQUEST_TIMEOUT_MS', 30_000),
     // Socket inactivity timeout. Must stay above the SSE heartbeat interval
     // (30s) so an idle-but-healthy stream is never cut. `0` disables.
-    connectionTimeoutMs: int(env, 'HTTP_CONNECTION_TIMEOUT_MS', 60_000),
+    connectionTimeoutMs: nonNegativeInt(env, 'HTTP_CONNECTION_TIMEOUT_MS', 60_000),
     // How long an idle keep-alive socket is held between requests. Keep it
     // above the load balancer's idle timeout (60s on AWS ALB, for example),
     // otherwise the LB can reuse a socket the server just closed → 502s.
-    keepAliveTimeoutMs: int(env, 'HTTP_KEEP_ALIVE_TIMEOUT_MS', 72_000),
+    keepAliveTimeoutMs: nonNegativeInt(env, 'HTTP_KEEP_ALIVE_TIMEOUT_MS', 72_000),
   },
   db: {
     // pg reads PG* env vars automatically; connectionString wins when set.
@@ -199,14 +213,14 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     nonceStore: nonceStore(env, 'NONCE_STORE', 'postgres'),
     // Issue #181: nonce TTL and sweep intervals are now configurable
     nonceTtlMs: int(env, 'NONCE_TTL_MS', 5 * 60 * 1000),
-    nonceMaxEntries: int(env, 'NONCE_MAX_ENTRIES', 10000),
+    nonceMaxEntries: positiveInt(env, 'NONCE_MAX_ENTRIES', 10000),
     nonceSweepIntervalMs: int(env, 'NONCE_SWEEP_INTERVAL_MS', 60 * 1000),
     // Issue #152: explicit request-pool size instead of relying on
     // node-postgres's implicit default (also 10). Made explicit — and
     // configurable — now that /api/stream no longer takes a connection per
     // client (see src/api/stream.ts's shared listener), so this pool is
     // sized for ordinary request concurrency only.
-    poolMax: int(env, 'DB_POOL_MAX', 10),
+    poolMax: positiveInt(env, 'DB_POOL_MAX', 10),
     // Issue #167: how long a client may wait for a free connection from the
     // pool before pg gives up with a connection-timeout error, rather than
     // waiting forever when the pool is exhausted or Postgres is unreachable.
@@ -218,11 +232,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // itself instead of blocking the caller indefinitely. 10s comfortably
     // covers this codebase's heaviest query (reindex uses its own
     // long-lived connection, not this pool, and is unaffected).
-    statementTimeoutMs: int(env, 'DB_STATEMENT_TIMEOUT_MS', 10_000),
+    statementTimeoutMs: nonNegativeInt(env, 'DB_STATEMENT_TIMEOUT_MS', 10_000),
     // Issue #196: how long an idle pooled connection is kept before being
     // closed (pg's own default, 30s, made explicit and tunable). `0` disables
     // idle eviction.
-    idleTimeoutMs: int(env, 'DB_IDLE_TIMEOUT_MS', 30_000),
+    idleTimeoutMs: nonNegativeInt(env, 'DB_IDLE_TIMEOUT_MS', 30_000),
     // Issue #196: shown in `pg_stat_activity.application_name` so the API,
     // the worker and one-off reindexes sharing a database can be told apart.
     // An explicit DB_APPLICATION_NAME wins; otherwise it is derived from the
@@ -262,7 +276,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     startLedger: int(env, 'START_LEDGER', 0),
     startLookbackLedgers: int(env, 'START_LOOKBACK_LEDGERS', 17280),
     pollIntervalMs: int(env, 'POLL_INTERVAL_MS', 5000),
-    pageLimit: int(env, 'EVENTS_PAGE_LIMIT', 100),
+    pageLimit: positiveInt(env, 'EVENTS_PAGE_LIMIT', 100),
     // Cap for the exponential backoff applied after consecutive poll failures.
     maxBackoffMs: int(env, 'POLL_MAX_BACKOFF_MS', 60_000),
     // Max pages to drain per poll iteration (issue #3).
@@ -275,7 +289,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // the same page, the poller treats the failure as deterministic rather
     // than transient and quarantines the offending event(s) instead of
     // retrying forever (issue #43).
-    quarantineAfterFailures: int(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
+    quarantineAfterFailures: positiveInt(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
     // When CONTRACT_ID no longer matches the contract the saved cursor was
     // last advanced for (a redeploy — the contract has no upgrade path), the
     // indexer refuses to start so two deployments' state can't merge (issue

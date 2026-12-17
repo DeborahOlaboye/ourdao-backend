@@ -6,6 +6,7 @@ import {
   bool,
   int,
   nonceStore,
+  nonNegativeInt,
   parseContractIds,
   parseStellarRpcHeaders,
   positiveInt,
@@ -39,6 +40,21 @@ describe('config helpers', () => {
       expect(positiveInt({ TTL: '0' }, 'TTL', 3600)).toBe(3600)
       expect(positiveInt({ TTL: '-5' }, 'TTL', 3600)).toBe(3600)
       expect(positiveInt({ TTL: 'nope' }, 'TTL', 3600)).toBe(3600)
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('nonNegativeInt keeps zero and positive integers but falls back with a warning for negative values (issue #568)', () => {
+    expect(nonNegativeInt({}, 'MISSING', 30000)).toBe(30000)
+    expect(nonNegativeInt({ VALUE: '0' }, 'VALUE', 30000)).toBe(0)
+    expect(nonNegativeInt({ VALUE: '5000' }, 'VALUE', 30000)).toBe(5000)
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(nonNegativeInt({ VALUE: '-1' }, 'VALUE', 30000)).toBe(30000)
+      expect(nonNegativeInt({ VALUE: '-16384' }, 'VALUE', 30000)).toBe(30000)
       expect(warn).toHaveBeenCalled()
     } finally {
       warn.mockRestore()
@@ -249,6 +265,72 @@ describe('resolveConfig', () => {
     expect(resolved.indexer.resetOnContractChange).toBe(true)
     expect(resolved.stellar.ledgerCloseTimeSeconds).toBe(6)
     expect(resolved.db.poolMax).toBe(25)
+  })
+
+  it('rejects negative/zero values for settings where neither is ever legitimate, falling back with a warning (issue #568)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const resolved = resolveConfig({
+        DB_POOL_MAX: '-5',
+        RATE_LIMIT_MAX: '0',
+        STREAM_MAX_CONNECTIONS: '-1',
+        STREAM_MAX_CONNECTIONS_PER_IP: '0',
+        HTTP_BODY_LIMIT_BYTES: '-16384',
+        EVENTS_PAGE_LIMIT: '-100',
+        INDEXER_QUARANTINE_AFTER_FAILURES: '0',
+        NONCE_MAX_ENTRIES: '-10000',
+      })
+      expect(resolved.db.poolMax).toBe(10)
+      expect(resolved.http.rateLimitMax).toBe(100)
+      expect(resolved.http.streamMaxConnections).toBe(100)
+      expect(resolved.http.streamMaxConnectionsPerIp).toBe(10)
+      expect(resolved.http.bodyLimitBytes).toBe(16 * 1024)
+      expect(resolved.indexer.pageLimit).toBe(100)
+      expect(resolved.indexer.quarantineAfterFailures).toBe(3)
+      expect(resolved.db.nonceMaxEntries).toBe(10000)
+      expect(warn.mock.calls.length).toBe(8)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('rejects negative values but keeps zero for the documented 0-disables settings (issue #568)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const zeroed = resolveConfig({
+        STATS_CACHE_MS: '0',
+        DB_STATEMENT_TIMEOUT_MS: '0',
+        HTTP_REQUEST_TIMEOUT_MS: '0',
+        HTTP_CONNECTION_TIMEOUT_MS: '0',
+        HTTP_KEEP_ALIVE_TIMEOUT_MS: '0',
+        DB_IDLE_TIMEOUT_MS: '0',
+      })
+      expect(zeroed.http.statsCacheMs).toBe(0)
+      expect(zeroed.db.statementTimeoutMs).toBe(0)
+      expect(zeroed.http.requestTimeoutMs).toBe(0)
+      expect(zeroed.http.connectionTimeoutMs).toBe(0)
+      expect(zeroed.http.keepAliveTimeoutMs).toBe(0)
+      expect(zeroed.db.idleTimeoutMs).toBe(0)
+      expect(warn).not.toHaveBeenCalled()
+
+      const negative = resolveConfig({
+        STATS_CACHE_MS: '-1',
+        DB_STATEMENT_TIMEOUT_MS: '-1',
+        HTTP_REQUEST_TIMEOUT_MS: '-1',
+        HTTP_CONNECTION_TIMEOUT_MS: '-1',
+        HTTP_KEEP_ALIVE_TIMEOUT_MS: '-1',
+        DB_IDLE_TIMEOUT_MS: '-1',
+      })
+      expect(negative.http.statsCacheMs).toBe(5_000)
+      expect(negative.db.statementTimeoutMs).toBe(10_000)
+      expect(negative.http.requestTimeoutMs).toBe(30_000)
+      expect(negative.http.connectionTimeoutMs).toBe(60_000)
+      expect(negative.http.keepAliveTimeoutMs).toBe(72_000)
+      expect(negative.db.idleTimeoutMs).toBe(30_000)
+      expect(warn.mock.calls.length).toBe(6)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('falls back to postgres and warns when NONCE_STORE is unrecognized (issue #118)', () => {
