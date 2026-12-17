@@ -1,6 +1,6 @@
 import type { rpc } from '@stellar/stellar-sdk'
 import type { PoolClient } from 'pg'
-import { config, assertContractsConfigured } from '../config.js'
+import { config, assertContractsConfigured, resolveConfiguredStartLedger } from '../config.js'
 import { pool, query, queryOne, withTransaction, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
 import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, withRpcSpan } from '../stellar/rpc.js'
 import { decodeEvent, type DecodedEvent } from '../stellar/events.js'
@@ -265,9 +265,16 @@ async function touchCursor(contractId: string): Promise<void> {
 /** Determine the ledger to start from on a cold start (no saved cursor).
  *  Issue #267: clamps the result to at least 1 so a reorg detected on early
  *  ledgers (within startLookbackLedgers of genesis) can never produce an
- *  invalid sequence for RPC queries. */
-async function resolveStartLedger(): Promise<number> {
-  if (config.indexer.startLedger > 0) return Math.max(1, config.indexer.startLedger)
+ *  invalid sequence for RPC queries.
+ *  Issue #692: accepts an optional contract id so CONTRACT_START_LEDGERS can
+ *  override the process-global START_LEDGER for that contract alone. */
+async function resolveStartLedger(contractId?: string): Promise<number> {
+  const startLedger = resolveConfiguredStartLedger(
+    contractId,
+    config.indexer.contractStartLedgers,
+    config.indexer.startLedger
+  )
+  if (startLedger > 0) return Math.max(1, startLedger)
   const latest = await getLatestLedger()
   return Math.max(1, latest - config.indexer.startLookbackLedgers)
 }
@@ -838,7 +845,7 @@ export async function fetchOnce(contractId: string): Promise<void> {
   }
   const request: Parameters<typeof server.getEvents>[0] = cursor?.paging_token
     ? { ...base, cursor: cursor.paging_token }
-    : { ...base, startLedger: await resolveStartLedger() }
+    : { ...base, startLedger: await resolveStartLedger(contractId) }
 
   let currentRequest = request
   let totalPages = 0

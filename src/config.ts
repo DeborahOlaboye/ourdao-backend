@@ -105,6 +105,51 @@ export function parseContractIds(raw: string | undefined): string[] {
 }
 
 /**
+ * Parse the CONTRACT_START_LEDGERS env var into a per-contract START_LEDGER
+ * override map (issue #692). Format: `CONTRACT_ID=ledger` pairs separated by
+ * commas, e.g. `CABC=12345,CDEF=67890`. Contracts absent from the map fall
+ * back to the process-global START_LEDGER. Malformed entries are skipped with
+ * a warning rather than poisoning the whole map.
+ */
+export function parseContractStartLedgers(raw: string | undefined): Record<string, number> {
+  const trimmed = (raw ?? '').trim()
+  if (trimmed === '') return {}
+  const out: Record<string, number> = {}
+  for (const entry of trimmed.split(',')) {
+    const pair = entry.trim()
+    if (pair === '') continue
+    const eq = pair.indexOf('=')
+    if (eq <= 0) {
+      console.warn(`[config] Invalid CONTRACT_START_LEDGERS entry "${pair}" — expected CONTRACT_ID=ledger.`)
+      continue
+    }
+    const id = pair.slice(0, eq).trim()
+    const ledger = Number(pair.slice(eq + 1).trim())
+    if (id === '' || !Number.isInteger(ledger) || ledger < 0) {
+      console.warn(`[config] Invalid CONTRACT_START_LEDGERS entry "${pair}" — expected CONTRACT_ID=ledger.`)
+      continue
+    }
+    out[id] = ledger
+  }
+  return out
+}
+
+/**
+ * Issue #692: pick the configured cold-start ledger for one contract. Looks up
+ * the per-contract override first, then falls back to the process-global
+ * START_LEDGER. Returns 0 when the caller should apply the lookback heuristic
+ * (latest - START_LOOKBACK_LEDGERS).
+ */
+export function resolveConfiguredStartLedger(
+  contractId: string | undefined,
+  overrides: Record<string, number>,
+  globalStartLedger: number
+): number {
+  const override = contractId !== undefined ? overrides[contractId] : undefined
+  return override ?? globalStartLedger
+}
+
+/**
  * Parse the CORS_ORIGIN env var into a Fastify-compatible origin value.
  *
  * - `"*"` → `"*"` (opt-in to wide-open CORS, triggers a warning)
@@ -293,6 +338,12 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
   },
   indexer: {
     startLedger: int(env, 'START_LEDGER', 0),
+    // Issue #692: per-contract START_LEDGER overrides. These three settings
+    // (startLedger, startLookbackLedgers, quarantineAfterFailures) are
+    // process-global across all tailed CONTRACT_IDS except for this map,
+    // which lets a newly-added contract cold-start from its own deploy ledger
+    // without changing an already-running contract's cursor.
+    contractStartLedgers: parseContractStartLedgers(env.CONTRACT_START_LEDGERS),
     startLookbackLedgers: int(env, 'START_LOOKBACK_LEDGERS', 17280),
     pollIntervalMs: int(env, 'POLL_INTERVAL_MS', 5000),
     pageLimit: positiveInt(env, 'EVENTS_PAGE_LIMIT', 100),

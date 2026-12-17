@@ -118,13 +118,14 @@ All configuration is environment-driven — see [`.env.example`](./.env.example)
 | `READY_CHECK_TIMEOUT_MS` | How long (ms) `/ready`'s Postgres check is allowed to run before it's treated as a timeout rather than waiting on `DB_CONNECTION_TIMEOUT_MS`/`DB_STATEMENT_TIMEOUT_MS` to fire on their own (default 3000). Distinguishes a hung database (`postgres_timeout`) from a refused connection (`postgres_unreachable`) in the response body (issue #167). |
 | `HISTORY_CACHE_TTL_SECONDS` | TTL (seconds) for `GET /api/stats/history`'s Redis/in-process cache (default 3600; must be a positive integer, issue #504). Mirrors `MEMBER_CACHE_TTL_SECONDS`; both use `REDIS_URL`. |
 | `WORKER_DIAGNOSTICS_HOST` / `WORKER_DIAGNOSTICS_PORT` | Loopback-only listener in the **worker** process exposing per-contract cursor-write failures (defaults `127.0.0.1:4010`, issue #503). The API process cannot serve this process-local state; see [Indexer diagnostics](#indexer-diagnostics). |
-| `START_LEDGER` / `START_LOOKBACK_LEDGERS` | Where to start indexing on a cold start. Public Soroban RPC only retains ~24h of events, so an old start ledger gets clamped to the oldest the RPC still serves. |
+| `START_LEDGER` / `START_LOOKBACK_LEDGERS` | Where to start indexing on a cold start. Public Soroban RPC only retains ~24h of events, so an old start ledger gets clamped to the oldest the RPC still serves. **Process-global across `CONTRACT_IDS`** — the cold-start ledger choice applies to every newly-added contract identically. |
+| `CONTRACT_START_LEDGERS` | Per-contract `START_LEDGER` overrides (`CABC=12345,CDEF=67890`) so a contract deployed later can cold-start from its own deploy ledger without changing an already-running contract's cursor. Absent contracts fall back to `START_LEDGER`. |
 | `POLL_INTERVAL_MS` / `EVENTS_PAGE_LIMIT` | Indexer poll cadence and page size. |
 | `POLL_MAX_BACKOFF_MS` | Cap for exponential backoff after consecutive poll failures (default 60s). |
 | `DRAIN_MAX_PAGES` | Max pages per poll drain cycle when catching up (default 20). |
 | `DRAIN_MAX_MS` | Max wall-clock ms for a single drain cycle (default 30s). |
 | `INDEXER_STALE_AFTER_MS` | How long (ms) the cursor can be idle before `/ready` reports stale (default 120s). |
-| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). See [Quarantine](#quarantine). |
+| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). **Process-global across `CONTRACT_IDS`.** See [Quarantine](#quarantine). |
 | `INDEXER_RESET_ON_CONTRACT_CHANGE` | `true` for one boot to wipe the cursor + derived tables when `CONTRACT_ID` changes (redeploy). Default `false` — a mismatch refuses to start. See [Redeploying the contract](#redeploying-the-contract). |
 | `CORS_ORIGIN` | Comma-separated allowed origins for the API (the frontend's URL). Defaults to `http://localhost:3000`. Set to `*` to allow all origins (a warning is logged at startup). |
 | `RATE_LIMIT_MAX` | Global rate limit: max requests per window per IP (default 100). |
@@ -539,7 +540,7 @@ npm run lint
 npm run typecheck
 ```
 
-874 tests across 122 files, covering:
+877 tests across 122 files, covering:
 
 - Event decode logic (`decodeEvent`, `toJsonSafe`) in isolation.
 - Every indexer handler (membership, loan lifecycle including defaults, treasury, staking, registry, commit-reveal privacy, document attachments) against a real Postgres instance — not mocked.

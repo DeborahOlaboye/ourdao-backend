@@ -149,7 +149,7 @@ SELECT set_config('application_name', 'ourdao-reindex', true);  -- visible in pg
 SELECT event_id, address FROM notifications WHERE read = true AND event_id IS NOT NULL;
                                                    -- user read-states preserved across rebuild
 TRUNCATE members, loan_proposals, loans, treasury_proposals,
-         notifications, interest_distributions, documents RESTART IDENTITY;
+         notifications, interest_distributions, daily_loan_stats, documents RESTART IDENTITY;
 UPDATE dao_totals SET interest_collected = 0, principal_lent = 0,
                       principal_repaid = 0, value_defaulted = 0, updated_at = now() WHERE id = 1;
 -- keyset-paginated replay over the raw log, in (ledger, id) order:
@@ -159,7 +159,7 @@ UPDATE dao_totals SET interest_collected = 0, principal_lent = 0,
 --    ORDER BY ledger ASC, id ASC
 --    LIMIT 1000;
 -- ... applyEvent re-folds each row into the truncated tables ...
-UPDATE failed_events SET resolved_at = now() WHERE resolved_at IS NULL;
+UPDATE failed_events SET resolved_at = now(), resolution = 'resolved' WHERE resolved_at IS NULL;
 COMMIT;
 ```
 
@@ -168,6 +168,7 @@ Notes:
 - `failed_events` and `quarantine_state` are **not** truncated — they are bookkeeping, not derived state. A successful reindex marks every outstanding quarantine record `resolved_at = now()` (issue #168): the rebuild just re-applied the entire log without error, which *is* the proof the events now fold.
 - The rebuild produces state byte-identical to the incremental fold (asserted by `test/indexer-totals-reindex.test.ts`), which is what makes the raw log authoritative and reindexing a real recovery mechanism.
 - The transaction is all-or-nothing: a mid-rebuild crash rolls back to the pre-rebuild state, and the log is untouched either way.
+- The `TRUNCATE` list and `failed_events` UPDATE above match `DERIVED_TABLES` and `reindexFromEventLog` (including `daily_loan_stats` and `resolution = 'resolved'`).
 
 ---
 
