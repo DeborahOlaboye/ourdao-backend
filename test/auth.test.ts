@@ -135,6 +135,17 @@ describe('authenticateRequest (issue #70)', () => {
     const res = await authenticateRequest(headersFor(G), alwaysValidNonce, other)
     expect(res).toMatchObject({ authenticated: false, status: 403 })
   })
+
+  it('increments the addressMismatch counter on a target-address mismatch (issue #562)', async () => {
+    const other = Keypair.random().publicKey()
+    const store = new MemoryNonceStore()
+    const nonce = await store.issue(G)
+    const before = authStats.verificationsFailed.addressMismatch
+    const res = await authenticateRequest(headersFor(G, nonce), store, other)
+    expect(res).toMatchObject({ authenticated: false, status: 403 })
+    expect(authStats.verificationsFailed.addressMismatch).toBe(before + 1)
+    await store.shutdown()
+  })
 })
 
 describe('MemoryNonceStore (#72)', () => {
