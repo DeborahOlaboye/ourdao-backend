@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -202,6 +202,46 @@ describe('API: /api/stats includes freshness', () => {
     const body = res.json()
     expect(body.indexerStale).toBe(true)
     expect(body.secondsSinceUpdate).toBeGreaterThanOrEqual(180)
+  })
+})
+
+// Issue #563: readPackageVersion()'s return type must stay an object (not a
+// bare string), since its failure branch carries both `version: 'unknown'`
+// and an `error` — a `string`-typed signature couldn't express that shape at
+// all. Mocked at the module level, via a fresh dynamic import, so this one
+// test's failing `readFileSync` doesn't affect any other test's package.json
+// read (matches the isolation pattern in test/stellar-rpc-headers.test.ts).
+describe('readPackageVersion error path (issue #563)', () => {
+  afterEach(() => {
+    vi.doUnmock('fs')
+    vi.resetModules()
+  })
+
+  it('GET /version falls back to "unknown" when package.json cannot be read', async () => {
+    await resetDb()
+    vi.resetModules()
+    vi.doMock('fs', async () => {
+      const actual = await vi.importActual<typeof import('fs')>('fs')
+      return {
+        ...actual,
+        readFileSync: (path: unknown, ...rest: unknown[]) => {
+          if (String(path).endsWith('package.json')) {
+            throw new Error('simulated ENOENT (issue #563 regression test)')
+          }
+          return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest)
+        },
+      }
+    })
+
+    const { buildServer: freshBuildServer } = await import('../src/api/server.js')
+    const app = await freshBuildServer()
+    await app.ready()
+
+    const res = await app.inject({ method: 'GET', url: '/version' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().version).toBe('unknown')
+
+    await app.close()
   })
 })
 

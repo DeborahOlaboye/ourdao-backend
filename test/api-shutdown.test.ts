@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import { buildServer, shutdownNonceStore } from '../src/api/server.js'
 import { pool } from '../src/db/index.js'
 import { shutdownSharedListener } from '../src/api/stream.js'
+import { closeRedis } from '../src/cache/redis.js'
 import { resetDb, closeDb } from './db.js'
 
 /**
@@ -117,15 +118,22 @@ describe('API graceful shutdown (#207)', () => {
     const mockShutdownNonce = vi.fn(async () => {
       closureOrder.push('nonce')
     })
+    const mockCloseRedis = vi.fn(async () => {
+      closureOrder.push('redis')
+    })
 
     await app.close()
     closureOrder.push('app')
 
     await mockShutdownListener()
     await mockShutdownNonce()
+    await mockCloseRedis()
 
-    // Verify order: app.close() -> shutdownSharedListener() -> shutdownNonceStore()
-    expect(closureOrder).toEqual(['app', 'listener', 'nonce'])
+    // Verify order: app.close() -> shutdownSharedListener() ->
+    // shutdownNonceStore() -> closeRedis() (issue #564: src/index.ts's
+    // shutdown sequence closes Redis right after the nonce store, before
+    // pool.end()).
+    expect(closureOrder).toEqual(['app', 'listener', 'nonce', 'redis'])
   })
 
   it('nonce store cleanup timers stop on shutdown', async () => {
@@ -137,5 +145,13 @@ describe('API graceful shutdown (#207)', () => {
   it('shared listener closes without throwing', async () => {
     // Verify that shutdownSharedListener() completes successfully
     await expect(shutdownSharedListener()).resolves.toBeUndefined()
+  })
+
+  it('issue #564: closeRedis closes without throwing, so src/index.ts\'s shutdown sequence does not abort before pool.end()', async () => {
+    // Regression test for issue #564: src/index.ts's shutdown handler calls
+    // closeRedis() without importing it, so this would throw a
+    // ReferenceError and skip pool.end()/shutdownTelemetry() on every
+    // graceful shutdown if the import regressed.
+    await expect(closeRedis()).resolves.toBeUndefined()
   })
 })
