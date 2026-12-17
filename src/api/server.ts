@@ -15,7 +15,7 @@ import { clientErrorHandler, frameworkErrors, registerErrorHandling } from './er
 import { registerRoutes } from './routes/index.js'
 import { registerStreamEndpoint } from './stream.js'
 import { AuthFailureTracker, MemoryNonceStore, PostgresNonceStore, getAuthStats, type NonceStore } from '../auth.js'
-import { register as metricsRegister } from './metrics.js'
+import { register as metricsRegister, rateLimitRejectionsCounter } from './metrics.js'
 import {
   clearRequestSpan,
   getTracer,
@@ -321,6 +321,12 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
       // while '/metrics' itself is exempt — an asymmetry that invites bypass.
       const path = req.url.split('?')[0]
       return path === '/health' || path === '/health/dependencies' || path === '/ready' || path === '/version'
+    },
+    // Issue #673: count 429 rejections per route so rate-limit pressure is
+    // visible from /metrics instead of only in individual x-ratelimit-* headers.
+    onExceeded: (req: { url: string }) => {
+      const route = req.url.split('?')[0]
+      rateLimitRejectionsCounter.inc({ route })
     },
   })
 

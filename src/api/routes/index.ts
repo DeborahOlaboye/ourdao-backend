@@ -166,6 +166,12 @@ function normalizeAddress(address: string): string {
   return address.toUpperCase()
 }
 
+// Issue #675: admin write actions require the authenticated address to be in
+// ADMIN_ALLOWLIST. Empty allowlist authorizes nobody (fail closed).
+function isAuthorizedAdmin(address: string): boolean {
+  return config.auth.adminAllowlist.includes(normalizeAddress(address))
+}
+
 function isMemberActivitySymbol(v: unknown): v is (typeof MEMBER_ACTIVITY_SYMBOLS)[number] {
   return typeof v === 'string' && (MEMBER_ACTIVITY_SYMBOLS as readonly string[]).includes(v)
 }
@@ -1686,6 +1692,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
     }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
+    }
 
     const eventId = req.params.id.trim()
     if (!eventId) return reply.code(400).send({ error: 'invalid event id' })
@@ -1717,6 +1726,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
+    }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
     }
 
     const body = req.body as { ids?: unknown; resolution?: unknown; note?: unknown }
@@ -1767,6 +1779,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
+    }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
     }
 
     const result = await clearRecordedReorg({
@@ -1851,6 +1866,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // never leaks across tests or restarts.
   let statsCache: { at: number; value: DAOStats } | null = null
   const statsGate = new ConcurrencyGate(Math.max(1, config.http.statsMaxConcurrent))
+  // Issue #674: /stats/history runs a comparably expensive aggregate on cache
+  // miss; its own gate sheds concurrent misses the same way /stats does.
+  const historyGate = new ConcurrencyGate(Math.max(1, config.http.statsMaxConcurrent))
 
   async function computeStats(): Promise<DAOStats> {
     const row = await queryOne<{
@@ -2071,6 +2089,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       response: {
         200: {
           type: 'object',
+          // Issue #676: every field computeStats()/DAOStats returns is listed
+          // with its JSON type; `contracts` is the only optional key.
+          required: [
+            'totalMembers', 'activeMembers', 'totalLoanProposals', 'totalLoans',
+            'activeLoans', 'defaultedLoans', 'totalDefaultedValue', 'totalTreasuryProposals',
+            'totalStaked', 'totalContribution', 'stakingRatio', 'interestCollected',
+            'principalLent', 'principalRepaid', 'valueDefaulted', 'quarantinedEvents',
+            'quarantineEscalatedAt', 'lastIndexedLedger', 'observedTipLedger', 'ledgersBehind',
+            'estimatedLagSeconds', 'secondsSinceUpdate', 'indexerStale', 'connectedStreams',
+            'notificationFailures', 'reorgDetected', 'reorgHalt',
+          ],
           properties: {
             totalMembers: { type: 'integer' },
             activeMembers: { type: 'integer' },
@@ -2218,7 +2247,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const cached = await historyCache.get()
     if (cached) return cached
 
-    const rows = await query<{
+    try {
+      return await historyGate.run(async () => {
+        const rows = await query<{
       day: string
       principal_lent: string
       principal_repaid: string
@@ -2268,5 +2299,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     }
     await historyCache.set(result)
     return result
+      })
+    } catch (err) {
+      if (err instanceof ConcurrencyLimitError) {
+        reply.header('Retry-After', String(config.http.statsRetryAfterSeconds))
+        return reply.code(503).send({ error: 'history temporarily unavailable; retry shortly' })
+      }
+      throw err
+    }
   })
 }
