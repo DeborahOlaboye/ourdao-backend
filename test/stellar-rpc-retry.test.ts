@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLatestLedger, server } from '../src/stellar/rpc.js'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
 
 // Drives the real withRateLimitRetry through getLatestLedger (issue #268).
 describe('withRateLimitRetry', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -44,5 +49,51 @@ describe('withRateLimitRetry', () => {
     await vi.runAllTimersAsync()
     expect(await result).toBe(err)
     expect(spy).toHaveBeenCalledTimes(6) // initial attempt + 5 retries
+  })
+
+  // Issue #548: once the retry budget is exhausted, a distinct console.error
+  // line must mark it — otherwise an operator sees only the per-attempt
+  // console.warn lines (indistinguishable from a brief, self-resolving
+  // blip) plus the caller's generic "poll error", with no clear signal that
+  // every retry was consumed.
+  describe('escalation log on retry-budget exhaustion (issue #548)', () => {
+    it('logs a distinct error naming the operation once all retries are exhausted', async () => {
+      const err = new Error('429 Too Many Requests')
+      vi.spyOn(server, 'getLatestLedger').mockRejectedValue(err)
+      const errorSpy = vi.spyOn(console, 'error')
+      const result = getLatestLedger().catch((e) => e)
+      await vi.runAllTimersAsync()
+      expect(await result).toBe(err)
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/\[rpc\] getLatestLedger .*exhausted.*retry/i))
+      // Exactly once: not on every attempt, only when the budget runs out.
+      const exhaustionCalls = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && /exhausted/i.test(msg))
+      expect(exhaustionCalls).toHaveLength(1)
+    })
+
+    it('does not log the exhaustion error when a retry eventually succeeds', async () => {
+      const ok = { sequence: 42 } as Awaited<ReturnType<typeof server.getLatestLedger>>
+      vi.spyOn(server, 'getLatestLedger')
+        .mockRejectedValueOnce(new Error('429 Too Many Requests'))
+        .mockResolvedValueOnce(ok)
+      const errorSpy = vi.spyOn(console, 'error')
+      const result = getLatestLedger()
+      await vi.runAllTimersAsync()
+      await expect(result).resolves.toBe(42)
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+
+    it('does not log the exhaustion error for a non-rate-limit failure', async () => {
+      const err = new Error('boom')
+      vi.spyOn(server, 'getLatestLedger').mockRejectedValue(err)
+      const errorSpy = vi.spyOn(console, 'error')
+      await expect(getLatestLedger()).rejects.toBe(err)
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+
+    it("docs/LOGGING.md's alerting table documents the new escalation message pattern", () => {
+      const doc = readFileSync(`${root}/docs/LOGGING.md`, 'utf8')
+      expect(doc).toMatch(/\[rpc\].*exhausted rate-limit retry budget/)
+      expect(doc).toMatch(/\|\s*`error`\s*\|/)
+    })
   })
 })

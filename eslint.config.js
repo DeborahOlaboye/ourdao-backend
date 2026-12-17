@@ -31,10 +31,20 @@ export default tseslint.config(
     },
   },
   {
-    // Plain JS config files (this file included) aren't part of either
-    // tsconfig's `include`, so they can't be type-checked — only parsed.
-    files: ['**/*.js'],
+    // Plain JS config files (this file included, plus .cjs ones like
+    // .nsprc.cjs) aren't part of either tsconfig's `include`, so they can't
+    // be type-checked — only parsed.
+    files: ['**/*.js', '**/*.cjs'],
     extends: [tseslint.configs.disableTypeChecked],
+  },
+  {
+    // .cjs files are CommonJS regardless of this package's own `"type":
+    // "module"` — they need the CommonJS globals, not the ES module ones
+    // the rest of this flat config otherwise assumes.
+    files: ['**/*.cjs'],
+    languageOptions: {
+      globals: { module: 'writable', require: 'readonly' },
+    },
   },
   {
     ignores: ['dist/**', 'node_modules/**'],

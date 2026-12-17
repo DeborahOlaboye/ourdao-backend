@@ -81,6 +81,14 @@ Adding a new direct dependency (an entry in `dependencies` or `devDependencies` 
 
 Transitive dependencies (dependencies of dependencies) are covered by the license check but do not require separate call-out—they are pulled in by direct dependencies already under review.
 
+## The `axios` override
+
+`package.json`'s `overrides` field pins `axios` to `^1.20.0`, even though `axios` is not a direct dependency of this project (it does not appear in `dependencies` or `devDependencies`).
+
+**Why it's needed:** `@stellar/stellar-sdk` (pinned here to `^16.0.1`) declares an exact, non-range dependency on `axios@1.18.0`. That version is vulnerable to [GHSA-j8rh-479h-cp32](https://github.com/advisories/GHSA-j8rh-479h-cp32) (CVE-2026-101904) — a header-injection issue reachable when a request interceptor returns a replacement config object with no own `headers` property, fixed in axios `1.20.0`. Without the override, `npm install` would resolve the exact vulnerable `1.18.0` that `@stellar/stellar-sdk`'s own `package.json` requests, and `npm audit`/`better-npm-audit` (see "npm-audit allowlist" below) would fail on it.
+
+**When it can be removed:** every published `16.x` release of `@stellar/stellar-sdk` (`16.0.0` through at least `16.4.1`, the latest at the time of writing) still pins the exact vulnerable `axios@1.18.0`, so the override must stay as long as this project depends on `stellar-sdk` `16.x`. `@stellar/stellar-sdk@17.x` has since moved its own `axios` dependency to `^1.20.0` directly — once this project upgrades past `stellar-sdk` `16.x`, re-check whether the resolved version still needs forcing and drop the override if it no longer does. `@stellar/stellar-sdk`'s own dependency declaration (not just its latest `16.x` patch) should be re-checked at that point, since a hypothetical future `16.x` patch could still re-pin an old `axios` even after `17.x` has moved on.
+
 ## Baseline: Current Dependency Tree
 
 As of commit 7620d26 (2026-09-24), the repository's transitive dependency tree contains:
@@ -101,6 +109,27 @@ As of commit 7620d26 (2026-09-24), the repository's transitive dependency tree c
 
 All licenses in the current tree are on the approved list. This baseline is recorded for comparison—future PRs that increase the count of a license type or introduce a new license will be flagged for review.
 
+## npm-audit allowlist
+
+CI (`npm run audit:npm`, via [`better-npm-audit`](https://github.com/jeemok/better-npm-audit)) runs `npm audit` and fails the build on any **high or critical** severity advisory, same as the plain `npm audit --audit-level=high` it wraps. Unlike that plain invocation, it also reads an allowlist — [`.nsprc.cjs`](../.nsprc.cjs) — so a specific, justified advisory can be accepted instead of blocking every merge until an upstream fix exists.
+
+This mirrors [`.trivyignore`](../.trivyignore)'s policy for container-image CVEs (see "Container security and image scanning" in `docs/DEPLOYMENT.md`): an entry is only valid with **notes** explaining why it's acceptable (ideally naming the dependency chain and an upstream tracking link) and an **expiry** date. CI enforces this with `--require-notes --require-expiry` — an entry missing either fails the audit immediately, and an advisory with no entry at all fails it as usual.
+
+```js
+// .nsprc.cjs
+module.exports = {
+  'GHSA-xxxx-xxxx-xxxx': {
+    active: true,
+    notes: 'Rationale for accepting this advisory. Tracking: <link>',
+    expiry: '2026-12-31',
+  },
+}
+```
+
+**No separate expired-entry check is needed.** Unlike `.trivyignore` (which needs its own CI step to catch an expired entry, since Trivy itself doesn't understand `exp:` dates), `better-npm-audit` treats an exclusion whose `expiry` has passed as not active — the advisory reappears as unhandled and the audit fails again on its own, with no extra script to maintain.
+
+Severities below `high` (moderate, low) are reported but never fail the build and need no allowlist entry — same as today's `--audit-level=high`.
+
 ## References
 
 - [SPDX License List](https://spdx.org/licenses/) — canonical license identifiers
@@ -109,7 +138,8 @@ All licenses in the current tree are on the approved list. This baseline is reco
 
 ## Related
 
-- `.github/workflows/ci.yml` — CI job running `npm run license:check` and `npm run check:dependency-description`
+- `.github/workflows/ci.yml` — CI job running `npm run license:check`, `npm run check:dependency-description`, and `npm run audit:npm`
 - `scripts/check-licenses.ts` — The license validation script
 - `scripts/check-dependency-description.ts` — The direct-dependency-change description check
-- `package.json` — Direct dependencies (additions require review)
+- `package.json` — Direct dependencies (additions require review) and the `axios` override (see "The `axios` override" above)
+- `.nsprc.cjs` — The npm-audit allowlist (see "npm-audit allowlist" above)
