@@ -994,7 +994,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
         return reply.code(400).send({ error: 'invalid unread parameter' })
       }
       const unreadVal = q.unread === 'true' || q.unread === true
-      params.push(unreadVal)
+      params.push(!unreadVal)
       conditions.push(`read = $${params.length}`)
     }
     if (before !== null) {
