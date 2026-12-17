@@ -226,6 +226,17 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
           description: 'Development server',
         },
       ],
+      components: {
+        securitySchemes: {
+          stellarSignature: {
+            type: 'apiKey',
+            in: 'header',
+            name: 'Authorization',
+            description:
+              'Signed request authentication. Send `Authorization: StellarSignature <address>:<signature>:<nonce>`, where `<address>` is a Stellar `G…` (ed25519) or `M…` (muxed) address, `<signature>` is base64 of the ed25519 signature over `"<nonce>:<address>"`, and `<nonce>` is an unexpired value from `GET /api/auth/challenge`. `C…` contract addresses are not supported.',
+          },
+        },
+      },
       tags: [
         { name: 'health', description: 'Service health and readiness endpoints' },
         { name: 'stats', description: 'Aggregate statistics' },
