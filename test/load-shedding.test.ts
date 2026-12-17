@@ -71,3 +71,14 @@ describe('ConcurrencyGate', () => {
     expect(gate.activeCount).toBe(0)
   })
 })
+
+describe('ConcurrencyLimitError', () => {
+  // Issue #561: ConcurrencyLimitError extends Error and carries no gate state
+  // of its own (no `active`/`limit`, no `tryAcquire`/`release`). It must not
+  // declare a `run()` that assumes otherwise — that combination throws
+  // `TypeError: this.tryAcquire is not a function` for any caller.
+  it('declares no run() method of its own', () => {
+    const error = new ConcurrencyLimitError()
+    expect(typeof (error as unknown as { run?: unknown }).run).toBe('undefined')
+  })
+})
