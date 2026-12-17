@@ -16,6 +16,28 @@ Set `LOG_LEVEL` for the Fastify logger (`trace`/`debug`/`info`/`warn`/`error`/
 `fatal`/`silent`; defaults to `info`). The `StructuredLogger` has no level
 gate: every call is emitted.
 
+## Subsystems not yet using Pino
+
+Two files still log through `console.*` instead of either Pino or
+`StructuredLogger`:
+
+- `src/indexer/poller.ts` — most of the worker process's indexer-state logs
+  (page-ingestion progress, reorg-halt detection, quarantine escalation,
+  cursor-write failures; e.g. `console.error(\`[indexer] LEDGER DISCONTINUITY
+  DETECTED on ${contractId}...\`)`). The worker has no Fastify request to log
+  through at all, so this is an architectural gap rather than a missed
+  opportunity — see README's note on the worker process always logging
+  regardless of `LOG_LEVEL`.
+- `src/api/stream.ts` — the shared SSE listener's reconnect/error handling,
+  per-client setup/close errors, and the drain-on-shutdown messages (e.g.
+  `console.error('[stream] shared listener reconnect failed, will retry:',
+  err)`). Unlike the worker, `src/api/stream.ts` runs inside the API process,
+  where a Pino logger (`app.log`) is readily available — only a handful of
+  this file's NOTIFY-payload call sites go through the minimal structured
+  `streamLogger` (`src/logger.ts`), and none carry the `reqId` correlation
+  field below. Migrating these call sites to Pino is a separate, larger
+  implementation task than this doc note and can be tracked once filed.
+
 ## Stable event names for alerting
 
 Message patterns are stable interfaces — build alerts on these, not on the
