@@ -100,6 +100,28 @@ export const sharedListenerReconnect = {
   maxMs: 30_000,
 }
 
+/**
+ * Issue #552: full-jitter backoff. Without randomization, every API instance
+ * in a multi-instance deployment computes the exact same deterministic delay
+ * from `attempt` — if Postgres has a brief outage affecting every instance at
+ * once (a restart, a network partition), they'd all reconnect at the exact
+ * same moments, a small thundering-herd against the database right as it
+ * recovers. Returns a delay uniformly chosen between 0 and the exponential
+ * value (the standard "full jitter" approach), so concurrent instances
+ * spread their retries out instead of synchronizing them. The exponential
+ * value itself still respects `sharedListenerReconnect.initialMs`/`maxMs`,
+ * so the returned delay is always within `[0, maxMs]`. Exported so a test can
+ * verify this bound holds, and so the mutable config above can still shrink
+ * the effective delay range in tests the way it did before jitter.
+ */
+export function computeReconnectDelayMs(attempt: number): number {
+  const exponential = Math.min(
+    sharedListenerReconnect.initialMs * 2 ** attempt,
+    sharedListenerReconnect.maxMs
+  )
+  return Math.random() * exponential
+}
+
 // Issue #157 / #156: transport-level backstop. A healthy connection always
 // has outbound traffic at least every 30s (the heartbeat), so this never
 // fires for one; a genuinely stalled socket (suspended mobile browser, slept
@@ -270,10 +292,7 @@ class SharedListener {
    */
   private scheduleReconnect(): void {
     if (this.stopped || this.reconnectTimer || this.client || this.connecting) return
-    const delay = Math.min(
-      sharedListenerReconnect.initialMs * 2 ** this.reconnectAttempt,
-      sharedListenerReconnect.maxMs
-    )
+    const delay = computeReconnectDelayMs(this.reconnectAttempt)
     this.reconnectAttempt++
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
@@ -301,6 +320,16 @@ class SharedListener {
     // `pool.end()` on shutdown (src/index.ts) hang forever, since pg-pool
     // only resolves `end()` once every checked-out client is released.
     const client = createDedicatedClient()
+    // Issue #554: attach a listener before client.connect() even runs, not
+    // only after setup succeeds (see the full reconnect-aware listener
+    // further down). If connect(), the cursor-seed query, or a LISTEN below
+    // fails and the catch block ends this same client, pg can still emit a
+    // trailing error during that teardown; a Client with no error listener
+    // treats that as an uncaught exception and crashes the process. This
+    // listener is a deliberate no-op that just guarantees one always
+    // exists; the real handler added later still fires for every error once
+    // setup actually succeeds.
+    client.on('error', function noop() {})
     try {
       await client.connect()
 
@@ -352,8 +381,22 @@ class SharedListener {
     // server restarts or the connection drops, notify all connected SSE
     // clients so they know to reconnect.
     client.on('error', (err) => {
+      // Issue #554: bound to `client`, this handler's own closure variable -
+      // not necessarily what `this.client` still points to by the time the
+      // event fires. If shutdown() or a newer reconnect already nulled or
+      // replaced `this.client`, this is a stale straggler from a connection
+      // already being torn down elsewhere. Reading `this.client` into
+      // `deadClient` here used to risk it being null - `deadClient?.end()`
+      // then short-circuits the whole chain, skipping `.catch()`/`.finally()`
+      // too, so `this.reconnecting` (just set true below) would never flip
+      // back, hanging any later shutdown()'s `while (this.reconnecting)`
+      // loop forever. The identity check below avoids ever reaching that.
+      if (this.client !== client) {
+        return
+      }
+
       console.error('[stream] shared listener connection error, reconnecting with backoff:', err)
-      
+
       // Notify all connected SSE clients about the disconnect so they can
       // trigger a client-side reconnect. Send a disconnect message on all
       // channels to ensure every active client receives the signal.
@@ -366,7 +409,7 @@ class SharedListener {
           })
         }
       }
-      
+
       // Issue #253: prevent dual listener during reconnection. Lock the
       // reconnection path to ensure the previous client is fully closed
       // before a new one is created. Setting `this.client = null` here
@@ -376,9 +419,11 @@ class SharedListener {
         return
       }
       this.reconnecting = true
-      const deadClient = this.client
       this.client = null
-      deadClient?.end().catch(() => {
+      // `client` is guaranteed non-null (this handler's own closure
+      // variable), so unlike the old `deadClient?.end()`, this is always a
+      // real promise - `.catch()`/`.finally()` are always reached.
+      client.end().catch(() => {
         // Already gone.
       }).finally(() => {
         this.reconnecting = false
@@ -404,6 +449,20 @@ class SharedListener {
       this.reconnectTimer = null
     }
     this.reconnectAttempt = 0
+    // Issue #554: a reconnect's connect() may already be running (reachable
+    // via ensureStarted() from scheduleReconnect()'s timer) when shutdown()
+    // starts — `stopped` is now `true`, so it won't schedule another attempt
+    // if it fails, but if it's about to succeed it still assigns
+    // `this.client` at the end, *after* this point. Without waiting for it,
+    // shutdown() could return claiming a clean, closed state while that
+    // connect() finishes moments later and reinstates a live, un-ended
+    // connection — the standalone LISTEN connection this method exists to
+    // guarantee gets closed on shutdown.
+    if (this.connecting) {
+      await this.connecting.catch(() => {
+        // connect() already logs its own failure.
+      })
+    }
     const client = this.client
     this.client = null
     if (!client) return
