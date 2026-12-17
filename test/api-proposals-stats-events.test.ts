@@ -239,9 +239,32 @@ describe('API: proposals, stats, events, admin/log', () => {
     }
   })
 
-  it('serves the last stats value when an expired-cache recompute fails', async () => {
+  it('a fresh cache-miss recompute still reflects live notificationFailures (issue #566)', async () => {
+    resetNotificationFailureCountForTests()
+    const initial = await app.inject({ method: 'GET', url: '/api/stats' })
+    expect(initial.json().notificationFailures).toBe(0)
+
+    await notifyStreamClientsAfterCommit(STREAM_CHANNELS.members, { blob: 'x'.repeat(PG_NOTIFY_MAX_PAYLOAD_BYTES + 1) })
+
+    const realNow = Date.now
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow() + config.http.statsCacheMs + 1)
+    try {
+      const recomputed = await app.inject({ method: 'GET', url: '/api/stats' })
+      expect(recomputed.statusCode).toBe(200)
+      expect(recomputed.json().notificationFailures).toBe(1)
+    } finally {
+      clock.mockRestore()
+      resetNotificationFailureCountForTests()
+    }
+  })
+
+  it('serves the last stats value when an expired-cache recompute fails, still with live notificationFailures (issue #566)', async () => {
+    resetNotificationFailureCountForTests()
     const initial = await app.inject({ method: 'GET', url: '/api/stats' })
     expect(initial.statusCode).toBe(200)
+    expect(initial.json().notificationFailures).toBe(0)
+
+    await notifyStreamClientsAfterCommit(STREAM_CHANNELS.members, { blob: 'x'.repeat(PG_NOTIFY_MAX_PAYLOAD_BYTES + 1) })
 
     const realNow = Date.now
     const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow() + config.http.statsCacheMs + 1)
@@ -250,10 +273,12 @@ describe('API: proposals, stats, events, admin/log', () => {
       const stale = await app.inject({ method: 'GET', url: '/api/stats' })
       expect(stale.statusCode).toBe(200)
       expect(stale.headers['x-data-stale']).toBe('true')
-      expect(stale.json()).toEqual(initial.json())
+      expect(stale.json().notificationFailures).toBe(1)
+      expect({ ...stale.json(), notificationFailures: 0 }).toEqual(initial.json())
     } finally {
       clock.mockRestore()
       queryFailure.mockRestore()
+      resetNotificationFailureCountForTests()
     }
   })
 

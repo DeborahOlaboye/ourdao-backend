@@ -2171,14 +2171,14 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
             { parent: requestSpan(req) }
           )
           statsCache = { at: Date.now(), value }
-          return { ...value, connectedStreams: live.connectedStreams }
+          return { ...value, ...live }
         } catch (err) {
           // A successful prior value remains useful during a transient database
           // failure. Surface that it is stale while retaining the normal shape.
           if (statsCache) {
             app.log.warn({ err }, 'stats recompute failed; serving stale cached value')
             reply.header('X-Data-Stale', 'true')
-            return { ...statsCache.value, connectedStreams: live.connectedStreams }
+            return { ...statsCache.value, ...live }
           }
           throw err
         }
