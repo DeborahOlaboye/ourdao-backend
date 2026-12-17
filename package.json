@@ -20,6 +20,7 @@
     "reorg:clear": "tsx src/indexer/clear-reorg.ts",
     "bench:events": "tsx scripts/bench-events-storage.ts",
     "bench:api-latency": "tsx scripts/bench-api-latency.ts",
+    "bench:member-activity": "tsx scripts/bench-member-activity-concurrency.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint .",
     "test": "vitest run",

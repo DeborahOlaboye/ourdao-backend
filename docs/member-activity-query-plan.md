@@ -167,3 +167,11 @@ This data changes slowly, so a manual or infrequent-scheduled run is
 sufficient — it is not meant to run on any request path. The revisit
 threshold itself (10,000 — "tens of thousands") is
 `MEMBER_ACTIVITY_EVENT_COUNT_REVISIT_THRESHOLD` in the same module.
+
+### Concurrent-load latency
+
+This document's EXPLAIN ANALYZE plans are all from a single connection. For
+measured p50/p95 latency under concurrent request load (20 requests in
+flight at once), see
+[docs/API-LATENCY-BASELINE.md's concurrent-load benchmark section](./API-LATENCY-BASELINE.md#concurrent-load-benchmark-get-apimembersaddressactivity-issue-555)
+(issue #555) and `npm run bench:member-activity`.

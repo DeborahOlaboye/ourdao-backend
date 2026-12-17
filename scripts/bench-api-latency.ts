@@ -16,11 +16,20 @@ import { performance } from 'perf_hooks'
 import { buildServer } from '../src/api/server.js'
 import { pool, query } from '../src/db/index.js'
 import { migrate } from '../src/db/migrate.js'
+import { MEMBER_ACTIVITY_SYMBOLS } from '../src/stellar/events.js'
 
 // Test parameters
 const WARMUP_REQUESTS = 10
 const BENCHMARK_REQUESTS = 100
-const TEST_ADDRESS = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF' // Example
+export const TEST_ADDRESS = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF' // Example
+
+// Issue #555: TEST_ADDRESS above is a placeholder that does not pass
+// StrKey's ed25519 checksum validation, so a route that validates the
+// address (as GET /members/:address/activity does) 400s on it rather than
+// returning real query results. This is a real, checksum-valid address
+// (deterministically derived, not a live account) used wherever a benchmark
+// needs the happy path, not just the validation-rejection path.
+export const MEMBER_ACTIVITY_BENCH_ADDRESS = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
 
 interface BenchmarkResult {
   endpoint: string
@@ -40,6 +49,10 @@ export const SEED_SCALE = {
   loans: 40,
   treasuryProposals: 20,
   interestDistributions: 30,
+  // Issue #555: events per address seeded for
+  // GET /api/members/:address/activity, at the same density
+  // docs/member-activity-query-plan.md's own seeding used (~150/address).
+  activityEventsPerAddress: 150,
 } as const
 
 // Synthetic, StrKey-shaped (G + 55 base32 chars) member address for row `i`.
@@ -99,6 +112,44 @@ export async function seedDatabase(): Promise<void> {
        FROM generate_series(1, $1::int) AS i
      ON CONFLICT (event_id) DO NOTHING`,
     [SEED_SCALE.interestDistributions, SEED_SCALE.members]
+  )
+
+  // Issue #555: seed events for GET /api/members/:address/activity, both
+  // the filtered (?symbol=) and unfiltered shapes. idx 0 is
+  // MEMBER_ACTIVITY_BENCH_ADDRESS (not TEST_ADDRESS - see its own comment),
+  // the rest the same synthetic SEED_ADDRESS_SQL members above get, each
+  // with activityEventsPerAddress rows cycling through every
+  // MEMBER_ACTIVITY_SYMBOLS value, so both the unfiltered feed and a
+  // single-symbol filter return a realistic non-empty page for every
+  // seeded address.
+  await query(
+    `WITH addr AS (
+       SELECT i AS idx,
+              CASE WHEN i = 0 THEN $1::text ELSE ${SEED_ADDRESS_SQL} END AS address
+         FROM generate_series(0, $2::int) AS i
+     )
+     INSERT INTO events (id, ledger, closed_at, contract_id, symbol, topics, data, folded_at)
+     SELECT
+       'bench-activity-' || a.idx || '-' || n,
+       6000000 + a.idx * 1000 + n,
+       now() - (n || ' minutes')::interval,
+       'CBENCHMEMBERACTIVITYCONTRACTID0000000000000000000000000',
+       s.sym,
+       jsonb_build_array(s.sym),
+       jsonb_build_array(a.address),
+       now()
+     FROM addr a
+     CROSS JOIN generate_series(1, $3::int) AS n
+     CROSS JOIN LATERAL (
+       SELECT ($4::text[])[1 + ((a.idx + n) % array_length($4::text[], 1))] AS sym
+     ) s
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      MEMBER_ACTIVITY_BENCH_ADDRESS,
+      SEED_SCALE.members,
+      SEED_SCALE.activityEventsPerAddress,
+      MEMBER_ACTIVITY_SYMBOLS as unknown as string[],
+    ]
   )
 }
 
