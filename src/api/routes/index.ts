@@ -1764,20 +1764,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       description: 'Acknowledges a recorded ledger discontinuity without rebuilding. Clears uncleared reorg halts and records the action into admin_audit_log (issue #402).',
     },
   }, async (req, reply) => {
-    let adminAddress = 'operator'
-    const authHeader = req.headers.authorization
-    if (authHeader) {
-      const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
-      if (!auth.authenticated) {
-        return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
-      }
-      adminAddress = auth.address
-    } else if (typeof req.headers['x-admin-address'] === 'string' && req.headers['x-admin-address']) {
-      adminAddress = req.headers['x-admin-address']
+    const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
+    if (!auth.authenticated) {
+      return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
     }
 
     const result = await clearRecordedReorg({
-      adminAddress,
+      adminAddress: auth.address,
       ipAddress: req.ip ?? null,
     })
     return result
