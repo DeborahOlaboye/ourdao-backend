@@ -180,13 +180,7 @@ async function notify(
 const weightOf = (ev: DecodedEvent): string => {
   const weight = ev.fields.weight
   if (weight == null) return '1'
-  // Validate weight as an amount when present to catch malformed values
-  const v = weight
-  const s = typeof v === 'number' && Number.isFinite(v) ? String(v) : v
-  if (typeof s !== 'string' || !/^\d+$/.test(s)) {
-    throw new FieldValidationError(ev, 'weight', `must be a non-negative decimal-integer amount, got ${JSON.stringify(v)}`)
-  }
-  return s
+  return requireAmount(ev, 'weight')
 }
 
 type Handler = (client: PoolClient, ev: DecodedEvent) => Promise<void>

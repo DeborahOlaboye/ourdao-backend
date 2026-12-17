@@ -260,7 +260,7 @@ Base path: `/api`.
 | `GET /api/notifications?address=` | Notifications for an address. |
 | `PATCH /api/notifications/:id/read` | Mark one notification read. |
 | `PATCH /api/notifications/read-all?address=` | Mark every unread notification for an address read. |
-| `GET /api/events` | Raw event feed. Optional `?symbol=`, `?before=<id|ledger>`, `?after=<id|ledger>`, `?order=asc|desc`. |
+| `GET /api/events` | Raw event feed. Optional `?symbol=`, `?before=<id|ledger>`, `?after=<id|ledger>`, `?order=asc|desc`, `?decode_error=true|false`. |
 | `GET /api/admin/log` | Admin/governance audit trail — init, admin add/remove, threshold changes, policy changes, pause/unpause. Optional `?symbol=`, `?contract=`, `?before=<ledger>`, `?limit=` (issue #509). |
 | `GET /api/documents?kind=&proposal_id=` | A proposal's attached-document history (issue #44) — existence/history only, never the content hash (still read live from the contract via `get_document`). `kind` (`loan` or `treasury`) and `proposal_id` are both required, since loan and treasury proposal ids are drawn from independent sequences and collide. `?before=<ledger>` cursor. |
 | `GET /api/admin/failed-events` | Quarantined events (issue #43) — the operator-facing detail behind `/api/stats.quarantinedEvents`. Each row has the event id, `contract_id`, symbol, ledger, and `resolved_at` (issue #168, null while still outstanding); raw error text stays in Postgres and the raw `events` row is untouched. `?unresolved=true` narrows the list to `resolved_at IS NULL`; `?contract=` scopes rows and `X-Total-Count` to one deployment. |
@@ -275,7 +275,7 @@ Base path: `/api`.
 - `GET /ready` — Readiness probe (checks Postgres reachability and indexer freshness; a recorded ledger discontinuity answers `503` with `reason: reorg_detected`, see [Reorg detection](#reorg-detection); a failing indexer-state query other than a missing table answers `503` with `reason: postgres_error`, issue #347)
 - `GET /version` — Build metadata (version, commit, build date)
 - `GET /metrics` — Prometheus scrape endpoint (issue #274): `ourdao_sse_connections` (gauge, currently open SSE connections), `ourdao_sse_connections_total` (counter, SSE connections opened ever), `ourdao_sse_messages_total` (counter, SSE messages written, labeled by `event_type`), plus Node.js's default process/runtime metrics
-- `GET /api/stats` — Aggregate DAO statistics (members, loans, proposals, money figures from `dao_totals`, quarantine count, indexer state, and `reorgDetected`/`reorgHalt` for an uncleared ledger discontinuity)
+- `GET /api/stats` — Aggregate DAO statistics (members, loans, proposals, money figures from `dao_totals`, quarantine count, `decodeErrorEvents` (rows with a non-null `decode_error`), indexer state, and `reorgDetected`/`reorgHalt` for an uncleared ledger discontinuity)
 - `GET /api/stats/history` — Daily loan principal lent/repaid, defaults, defaulted value, and cumulative default rate (`data` timeseries; money values are decimal strings), read from `daily_loan_stats`
 
 **Members:**
@@ -307,7 +307,7 @@ Base path: `/api`.
 
 **Events & History:**
 
-- `GET /api/events` — Raw event feed (optional filters: `?symbol=`, `?contract=`, `?before=`, `?after=`, `?order=`)
+- `GET /api/events` — Raw event feed (optional filters: `?symbol=`, `?contract=`, `?before=`, `?after=`, `?order=`, `?decode_error=true|false`)
 - `GET /api/interest` — Interest distribution history, read from `interest_distributions`
 - `GET /api/documents` — Document attachment history, newest ledger first. All filters optional and combinable: `?kind=loan|treasury`, `?proposal_id=` (requires `kind` — loan and treasury ids collide), `?caller=<G… address>` (a member's attachments), plus `?before=<ledger>` and `?limit=`
 

@@ -17,6 +17,20 @@ nothing to continue from). A client should always resubmit `nextCursor`
 under whichever parameter `nextCursorParam` names, rather than assuming a
 fixed relationship between `order` and the next parameter.
 
+## GET /api/events `?decode_error=` filter
+
+`GET /api/events` accepts an optional tri-state `decode_error` query filter
+for rows whose topic/data tuple failed `scValToNative` decoding (the raw row
+is kept with a non-null `decode_error` rather than dropped):
+
+- omitted — no filter; return every row
+- `?decode_error=true` — only rows with a non-null `decode_error`
+- `?decode_error=false` — only successfully-decoded rows
+
+Any other value is a `400`. The live count of rows with a non-null
+`decode_error` is exposed as `/api/stats`'s `decodeErrorEvents`, analogous to
+`quarantinedEvents`.
+
 ## Server-Sent Events (SSE) Stream
 
 The `/api/stream` endpoint provides real-time notifications for DAO state changes via Server-Sent Events (SSE), an HTTP-based push protocol built into browsers through the `EventSource` API.
