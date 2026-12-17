@@ -58,7 +58,31 @@ describe('POST /api/admin/clear-reorg (issue #480)', () => {
     expect(res.json()).toEqual({ error: expect.stringContaining('Authentication required') })
   })
 
-  it('allows fallback x-admin-address header when no authorization header', async () => {
+  it('rejects a request with no Authorization header at all (issue #567)', async () => {
+    await query(
+      `INSERT INTO reorg_halts (contract_id, last_ledger, last_ledger_hash, detail)
+       VALUES ('CTEST1', 100, 'HASH_100', 'test halt')`
+    )
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/clear-reorg',
+    })
+
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toMatchObject({ error: expect.any(String) })
+
+    // The halt must remain uncleared — an unauthenticated caller never clears it.
+    const remaining = await query('SELECT COUNT(*) as cnt FROM reorg_halts WHERE cleared_at IS NULL')
+    expect(remaining[0]!.cnt).toBe(1)
+
+    const auditLogs = await query<AdminAuditLogRow>(
+      "SELECT * FROM admin_audit_log WHERE action = 'clear_reorg'"
+    )
+    expect(auditLogs).toHaveLength(0)
+  })
+
+  it('does not trust an unsigned x-admin-address header as a substitute for authentication (issue #567)', async () => {
     await query(
       `INSERT INTO reorg_halts (contract_id, last_ledger, last_ledger_hash, detail)
        VALUES ('CTEST1', 100, 'HASH_100', 'test halt')`
@@ -72,17 +96,16 @@ describe('POST /api/admin/clear-reorg (issue #480)', () => {
       },
     })
 
-    expect(res.statusCode).toBe(200)
-    const body = res.json()
-    expect(body.cleared).toBe(1)
-    expect(body.halt?.contract_id).toBe('CTEST1')
+    expect(res.statusCode).toBe(401)
+    expect(res.json()).toMatchObject({ error: expect.any(String) })
 
-    // Verify audit log was written with fallback address
+    const remaining = await query('SELECT COUNT(*) as cnt FROM reorg_halts WHERE cleared_at IS NULL')
+    expect(remaining[0]!.cnt).toBe(1)
+
     const auditLogs = await query<AdminAuditLogRow>(
-      "SELECT * FROM admin_audit_log WHERE action = 'clear_reorg' ORDER BY id DESC"
+      "SELECT * FROM admin_audit_log WHERE action = 'clear_reorg'"
     )
-    expect(auditLogs).toHaveLength(1)
-    expect(auditLogs[0]!.admin_address).toBe('GFALLBACK')
+    expect(auditLogs).toHaveLength(0)
   })
 
   it('clears reorg_halts and records audit log with authenticated request', async () => {
