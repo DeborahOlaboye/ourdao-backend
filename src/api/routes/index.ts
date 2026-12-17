@@ -1749,7 +1749,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       return result.rowCount ?? 0
     })
 
-    void writeAuditLog(auth.address, 'resolve_quarantined_event', req.ip ?? null, { ids, resolution, note: note ?? null, resolved: resolvedCount }, req.log)
+    void writeAuditLog(auth.address, 'batch_resolve_quarantined_events', req.ip ?? null, { ids, resolution, note: note ?? null, resolved: resolvedCount }, req.log)
 
     return { resolved: resolvedCount }
   })

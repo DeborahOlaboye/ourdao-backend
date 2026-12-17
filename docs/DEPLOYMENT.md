@@ -176,6 +176,10 @@ provided per request and never stored as a deploy-time secret.
 
 Setting it to `*` is supported as an explicit opt-in and logs a warning at startup.
 
+### `PUBLIC_API_URL`
+
+**Defaults to `http://localhost:4000`.** Set this to the public base URL of the deployed API (e.g. `https://api.ourdao.xyz`). Swagger UI's "Try it out" and the generated `openapi.json` `servers[]` entry use this value so clients target the real deployment instead of localhost.
+
 ### `NETWORK_PASSPHRASE`
 
 Defaults to the Stellar testnet passphrase. For mainnet set it to:
@@ -203,6 +207,7 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `PORT` | `4000` | API listen port. |
 | `HOST` | `0.0.0.0` | API listen address. |
 | `CORS_ORIGIN` | `http://localhost:3000` | **Set to the real frontend origin in production.** See above. |
+| `PUBLIC_API_URL` | `http://localhost:4000` | **Set to the real API base URL in production.** Used for Swagger/OpenAPI `servers[]`. See above. |
 | `CONTRACT_ID` | _(none)_ | **Required.** The deployed OurDAO contract id. |
 | `SOROBAN_RPC_URL` | testnet | Set to your preferred RPC endpoint. Public endpoints are rate-limited. |
 | `NETWORK_PASSPHRASE` | testnet | **Set to mainnet passphrase for mainnet deployments.** |
