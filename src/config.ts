@@ -309,6 +309,9 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // than transient and quarantines the offending event(s) instead of
     // retrying forever (issue #43).
     quarantineAfterFailures: positiveInt(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
+    // How many ledgers of RPC tip backward-drift to tolerate before treating
+    // it as a genuine reorg rather than multi-node RPC failover (issue #257).
+    reorgGraceWindowLedgers: int(env, 'REORG_GRACE_WINDOW_LEDGERS', 10),
     // When CONTRACT_ID no longer matches the contract the saved cursor was
     // last advanced for (a redeploy — the contract has no upgrade path), the
     // indexer refuses to start so two deployments' state can't merge (issue
