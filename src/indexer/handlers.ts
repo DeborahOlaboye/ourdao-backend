@@ -373,8 +373,20 @@ const handlers: Record<string, Handler> = {
     // due_time is a unix-seconds timestamp on the contract side; convert for
     // the TIMESTAMPTZ column. Always null today since the event doesn't
     // carry it yet (see the comment on EVENT_FIELDS.loan_appr) — genuinely
-    // optional, so it keeps the coercion-friendly reading.
-    const dueTime = f.due_time == null ? null : new Date(Number(f.due_time) * 1000)
+    // optional, so null/undefined folds as NULL unchanged. When present, the
+    // value must coerce to a finite number; a non-numeric or NaN value would
+    // produce new Date(NaN), an Invalid Date, which the pg driver rejects
+    // with a raw Postgres error instead of a clean FieldValidationError
+    // (issue #693). Validate first, same treatment loan_vote's weight gets.
+    let dueTime: Date | null = null
+    if (f.due_time != null) {
+      const raw = f.due_time
+      const secs = typeof raw === 'number' ? raw : (typeof raw === 'string' ? Number(raw) : NaN)
+      if (!Number.isFinite(secs)) {
+        throw new FieldValidationError(ev, 'due_time', `must be a finite unix-seconds timestamp, got ${JSON.stringify(raw)}`)
+      }
+      dueTime = new Date(secs * 1000)
+    }
     const loanIns = await client.query<{ is_new: boolean }>(
       `INSERT INTO loans (id, borrower, amount, total_repayment, outstanding, status, approved_ledger, due_time, updated_at)
        VALUES ($1, $2, $3, $4, $4, 'active', $5, $6, now())
@@ -736,10 +748,10 @@ export const channelMap: Record<string, StreamChannel | StreamChannel[]> = {
   loan_vote: STREAM_CHANNELS.loan_proposals,
   loan_wait: STREAM_CHANNELS.loan_proposals,
   loan_rej: STREAM_CHANNELS.loan_proposals,
-  loan_appr: [STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans],
+  loan_appr: [STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
   loan_exp: STREAM_CHANNELS.loan_proposals,
-  loan_rpy: STREAM_CHANNELS.loans,
-  loan_dflt: STREAM_CHANNELS.loans,
+  loan_rpy: [STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
+  loan_dflt: [STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
 
   tre_prop: STREAM_CHANNELS.treasury_proposals,
   tre_vote: STREAM_CHANNELS.treasury_proposals,

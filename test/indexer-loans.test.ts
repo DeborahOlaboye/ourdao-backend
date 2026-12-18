@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PoolClient } from 'pg'
 import { pool, query } from '../src/db/index.js'
-import { applyEvent } from '../src/indexer/handlers.js'
+import { applyEvent, FieldValidationError } from '../src/indexer/handlers.js'
 import { closeDb, resetDb } from './db.js'
 import { decodedEvent } from './fixtures.js'
 import { STREAM_CHANNELS } from '../src/api/stream.js'
@@ -196,7 +196,7 @@ describe('indexer handlers: loans', () => {
       decodedEvent('loan_req', { id: 4, borrower: 'GBORROWER', amount: '1000', total_repayment: '1100' })
     )
     const chs = await applyEvent(client, decodedEvent('loan_appr', { id: 4, borrower: 'GBORROWER', amount: '1000' }))
-    expect(chs).toEqual([STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans])
+    expect(chs).toEqual([STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans, STREAM_CHANNELS.members])
 
     const proposals = await query<LoanProposalRow>('SELECT * FROM loan_proposals WHERE id = 4')
     expect(proposals[0]?.status).toBe('approved')
@@ -356,5 +356,76 @@ describe('indexer handlers: loans', () => {
     await expect(
       applyEvent(client, decodedEvent('interest', { interest: '500', active: 10 }))
     ).resolves.toBe(STREAM_CHANNELS.interest)
+  })
+
+  // Issue #698: loan_appr, loan_rpy, and loan_dflt each write to the members
+  // table, so their channelMap entries must include STREAM_CHANNELS.members
+  // so a client subscribed to GET /api/stream?channels=members receives the
+  // signal for every one of these member-state transitions.
+
+  it('loan_appr returns members channel alongside loan_proposals and loans (issue #698)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '10' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 200, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    const chs = await applyEvent(client, decodedEvent('loan_appr', { id: 200, borrower: 'GBORROWER', amount: '500' }))
+    expect(Array.isArray(chs)).toBe(true)
+    expect(chs).toContain(STREAM_CHANNELS.members)
+    expect(chs).toContain(STREAM_CHANNELS.loans)
+    expect(chs).toContain(STREAM_CHANNELS.loan_proposals)
+  })
+
+  it('loan_rpy returns members channel alongside loans (issue #698)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '10' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 201, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    await applyEvent(client, decodedEvent('loan_appr', { id: 201, borrower: 'GBORROWER', amount: '500' }))
+    const chs = await applyEvent(client, decodedEvent('loan_rpy', { loan_id: 201, borrower: 'GBORROWER', outstanding: '0' }))
+    expect(Array.isArray(chs)).toBe(true)
+    expect(chs).toContain(STREAM_CHANNELS.members)
+    expect(chs).toContain(STREAM_CHANNELS.loans)
+  })
+
+  it('loan_dflt returns members channel alongside loans (issue #698)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '1000' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 202, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    await applyEvent(client, decodedEvent('loan_appr', { id: 202, borrower: 'GBORROWER', amount: '500' }))
+    const chs = await applyEvent(client, decodedEvent('loan_dflt', { loan_id: 202, borrower: 'GBORROWER', penalty: '100' }))
+    expect(Array.isArray(chs)).toBe(true)
+    expect(chs).toContain(STREAM_CHANNELS.members)
+    expect(chs).toContain(STREAM_CHANNELS.loans)
+  })
+
+  // Issue #693: a malformed due_time (non-numeric string) must quarantine the
+  // event with a FieldValidationError rather than silently producing an Invalid
+  // Date that the pg driver rejects with a raw Postgres error.
+
+  it('loan_appr with a malformed due_time throws FieldValidationError before hitting the database (issue #693)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '10' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 203, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    const ev = decodedEvent('loan_appr', { id: 203, borrower: 'GBORROWER', amount: '500', due_time: 'not-a-timestamp' })
+    await expect(applyEvent(client, ev)).rejects.toThrow(FieldValidationError)
+    // The loan row must not have been written — the error happened before the INSERT.
+    const loans = await query('SELECT * FROM loans WHERE id = 203')
+    expect(loans).toHaveLength(0)
+  })
+
+  it('loan_appr with a null due_time still folds as NULL (issue #693 — absent case unchanged)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '10' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 204, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    await applyEvent(client, decodedEvent('loan_appr', { id: 204, borrower: 'GBORROWER', amount: '500' }))
+    const loans = await query<LoanRow>('SELECT * FROM loans WHERE id = 204')
+    expect(loans).toHaveLength(1)
+    expect(loans[0]?.due_time).toBeNull()
+  })
+
+  it('loan_appr with a valid numeric due_time stores the correct timestamp (issue #693)', async () => {
+    await applyEvent(client, decodedEvent('joined', { member: 'GBORROWER', fee: '10' }))
+    await applyEvent(client, decodedEvent('loan_req', { id: 205, borrower: 'GBORROWER', amount: '500', total_repayment: '550' }))
+    // Unix timestamp for 2030-01-01T00:00:00Z
+    const dueTimeSecs = 1893456000
+    await applyEvent(client, decodedEvent('loan_appr', { id: 205, borrower: 'GBORROWER', amount: '500', due_time: dueTimeSecs }))
+    const loans = await query<LoanRow>('SELECT * FROM loans WHERE id = 205')
+    expect(loans).toHaveLength(1)
+    expect(loans[0]?.due_time).not.toBeNull()
+    // The stored timestamp must round-trip back to the same unix-seconds value.
+    expect(Math.round(new Date(loans[0]!.due_time as unknown as string).getTime() / 1000)).toBe(dueTimeSecs)
   })
 })
