@@ -1,27 +1,81 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import { isRateLimitedError } from '../src/stellar/rpc.js'
+import { resolveConfig } from '../src/config.js'
 
-describe('Soroban RPC rate limit handling (issue #268)', () => {
-  // Note: These tests verify the retry logic concept exists in rpc.ts
-  // The actual retry implementation is tested through integration with real RPC calls
-
-  it('withRateLimitRetry function exists and handles 429 errors', () => {
-    // This is a conceptual test that verifies the retry logic is present
-    // The actual implementation in src/stellar/rpc.ts wraps getLatestLedger
-    // and getLatestLedgerInfo with exponential backoff retry logic
-
-    // Test that the retry logic correctly identifies 429 errors
-    const testError429Code = { code: 429 }
-    const testError429Status = { status: 429 }
-    const testError429Message = new Error('429 Too Many Requests')
-
-    // All of these should be recognized as rate limit errors
-    expect(testError429Code.code).toBe(429)
-    expect(testError429Status.status).toBe(429)
-    expect(testError429Message.message).toContain('429')
+describe('Soroban RPC rate limit handling (issue #268, #721, #722)', () => {
+  afterEach(() => {
+    delete process.env.STELLAR_RPC_MAX_RETRIES
+    delete process.env.STELLAR_RPC_MAX_BACKOFF_MS
+    vi.resetModules()
+    vi.useRealTimers()
   })
 
-  it('exponential backoff calculation works correctly', () => {
-    // Test the exponential backoff formula: Math.min(1000 * 2^attempt, 32000)
+  describe('isRateLimitedError (issue #721)', () => {
+    it('recognizes structured code/status 429', () => {
+      expect(isRateLimitedError({ code: 429 })).toBe(true)
+      expect(isRateLimitedError({ status: 429 })).toBe(true)
+      expect(isRateLimitedError({ statusCode: 429 })).toBe(true)
+    })
+
+    it('recognizes a genuine 429 message', () => {
+      expect(isRateLimitedError(new Error('429 Too Many Requests'))).toBe(true)
+      expect(isRateLimitedError(new Error('HTTP 429 from soroban-rpc'))).toBe(true)
+      expect(isRateLimitedError(new Error('rate limit exceeded'))).toBe(true)
+    })
+
+    it('does not misclassify unrelated digits that merely contain 429', () => {
+      expect(isRateLimitedError(new Error('ledger 142900 not found'))).toBe(false)
+      expect(isRateLimitedError(new Error('tx 429000 failed'))).toBe(false)
+      expect(isRateLimitedError(new Error('byte count 2429 observed'))).toBe(false)
+    })
+
+    it('returns false for non-errors', () => {
+      expect(isRateLimitedError(null)).toBe(false)
+      expect(isRateLimitedError(undefined)).toBe(false)
+      expect(isRateLimitedError('429')).toBe(false)
+      expect(isRateLimitedError({})).toBe(false)
+    })
+  })
+
+  describe('env-configurable retry limits (issue #722)', () => {
+    it('resolveConfig reads STELLAR_RPC_MAX_RETRIES and STELLAR_RPC_MAX_BACKOFF_MS', () => {
+      const cfg = resolveConfig({
+        STELLAR_RPC_MAX_RETRIES: '2',
+        STELLAR_RPC_MAX_BACKOFF_MS: '250',
+      })
+      expect(cfg.stellar.rpcMaxRetries).toBe(2)
+      expect(cfg.stellar.rpcMaxBackoffMs).toBe(250)
+    })
+
+    it('defaults to 5 retries and 32000ms backoff cap when unset', () => {
+      const cfg = resolveConfig({})
+      expect(cfg.stellar.rpcMaxRetries).toBe(5)
+      expect(cfg.stellar.rpcMaxBackoffMs).toBe(32_000)
+    })
+
+    it('retry loop honors STELLAR_RPC_MAX_RETRIES and STELLAR_RPC_MAX_BACKOFF_MS', async () => {
+      process.env.STELLAR_RPC_MAX_RETRIES = '1'
+      process.env.STELLAR_RPC_MAX_BACKOFF_MS = '20'
+      vi.resetModules()
+
+      const { withRateLimitRetry } = await import('../src/stellar/rpc.js')
+
+      let calls = 0
+      const result = await withRateLimitRetry('testOp', async () => {
+        calls++
+        throw new Error('429 Too Many Requests')
+      }).then(
+        () => 'resolved' as const,
+        (err: unknown) => err
+      )
+
+      // maxRetries=1 → 2 total attempts; backoff capped at 20ms so this stays fast.
+      expect(calls).toBe(2)
+      expect(result).toBeInstanceOf(Error)
+    })
+  })
+
+  it('exponential backoff calculation is capped at STELLAR_RPC_MAX_BACKOFF_MS', () => {
     const baseDelay = 1000
     const maxDelay = 32000
 
@@ -38,32 +92,5 @@ describe('Soroban RPC rate limit handling (issue #268)', () => {
     expect(attempt4).toBe(16000)
     expect(attempt5).toBe(32000)
     expect(attempt6).toBe(32000)
-  })
-
-  it('jitter adds randomness to backoff delay', () => {
-    // Jitter should add 0-1000ms to the base delay
-    const jitterMin = 0
-    const jitterMax = 1000
-
-    // Simulate jitter calculation
-    const jitter1 = Math.random() * jitterMax
-    const jitter2 = Math.random() * jitterMax
-
-    expect(jitter1).toBeGreaterThanOrEqual(jitterMin)
-    expect(jitter1).toBeLessThanOrEqual(jitterMax)
-    expect(jitter2).toBeGreaterThanOrEqual(jitterMin)
-    expect(jitter2).toBeLessThanOrEqual(jitterMax)
-  })
-
-  it('retry logic should support up to 5 retries', () => {
-    // The implementation uses maxRetries = 5
-    const maxRetries = 5
-    let attempts = 0
-
-    while (attempts < maxRetries) {
-      attempts++
-    }
-
-    expect(attempts).toBe(5)
   })
 })

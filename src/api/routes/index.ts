@@ -166,6 +166,12 @@ function normalizeAddress(address: string): string {
   return address.toUpperCase()
 }
 
+// Issue #675: admin write actions require the authenticated address to be in
+// ADMIN_ALLOWLIST. Empty allowlist authorizes nobody (fail closed).
+function isAuthorizedAdmin(address: string): boolean {
+  return config.auth.adminAllowlist.includes(normalizeAddress(address))
+}
+
 function isMemberActivitySymbol(v: unknown): v is (typeof MEMBER_ACTIVITY_SYMBOLS)[number] {
   return typeof v === 'string' && (MEMBER_ACTIVITY_SYMBOLS as readonly string[]).includes(v)
 }
@@ -525,11 +531,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // --- A member's cross-entity activity feed (issue #26) ---
   // The obvious sibling of the per-loan / per-proposal timelines: every event
   // that names this address as a participant, newest first, across joins,
-  // stakes, loans and votes. Matches the address in any position of the
-  // JSONB `data` tuple (it sits at a different offset per symbol) and
-  // restricts to MEMBER_ACTIVITY_SYMBOLS so an address that only appears as
-  // e.g. a treasury `destination` doesn't show up here. `?before=<ledger>`
-  // cursor, like the other historical feeds.
+  // stakes, loans, votes, document attachments (`doc_attn` caller) and
+  // treasury destinations (`tre_prop`/`tre_wait`/`tre_exec`/`tre_rej`).
+  // Matches the address in any position of the JSONB `data` tuple (it sits
+  // at a different offset per symbol — `caller`/`destination` included).
+  // `?before=<ledger>` cursor, like the other historical feeds.
   app.get<{ Params: { address: string } }>('/members/:address/activity', {
     schema: {
       tags: ['members'],
@@ -1191,7 +1197,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   })
 
   // --- Mark a single notification as read ---
-  app.patch<{ Params: { id: string } }>('/notifications/:id/read', async (req, reply) => {
+  app.patch<{ Params: { id: string } }>('/notifications/:id/read', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     // First authenticate the request
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
@@ -1226,7 +1236,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   })
 
   // --- Mark all of an address's notifications as read ---
-  app.patch('/notifications/read-all', async (req, reply) => {
+  app.patch('/notifications/read-all', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const q = req.query as Record<string, unknown>
     if (typeof q.address !== 'string' || !q.address) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
@@ -1681,10 +1695,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // replay-failed` (issue #170) — this route is the HTTP door onto it.
   //
   // Issue #291: requires authentication to write to admin_audit_log.
-  app.post<{ Params: { id: string } }>('/admin/failed-events/:id/re-evaluate', async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/failed-events/:id/re-evaluate', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
+    }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
     }
 
     const eventId = req.params.id.trim()
@@ -1713,10 +1734,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // the rest.
   // Issue #291: requires authentication to write to admin_audit_log.
   const MAX_BATCH_RESOLVE_IDS = 500
-  app.post('/admin/failed-events/batch-resolve', async (req, reply) => {
+  app.post('/admin/failed-events/batch-resolve', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
+    }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
     }
 
     const body = req.body as { ids?: unknown; resolution?: unknown; note?: unknown }
@@ -1749,7 +1777,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       return result.rowCount ?? 0
     })
 
-    void writeAuditLog(auth.address, 'resolve_quarantined_event', req.ip ?? null, { ids, resolution, note: note ?? null, resolved: resolvedCount }, req.log)
+    void writeAuditLog(auth.address, 'batch_resolve_quarantined_events', req.ip ?? null, { ids, resolution, note: note ?? null, resolved: resolvedCount }, req.log)
 
     return { resolved: resolvedCount }
   })
@@ -1768,6 +1796,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
     }
+    if (!isAuthorizedAdmin(auth.address)) {
+      return reply.code(403).send({ error: 'Admin access required' })
+    }
 
     const result = await clearRecordedReorg({
       adminAddress: auth.address,
@@ -1785,7 +1816,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // Pagination follows the same `?before=<id>` cursor pattern as every other
   // list endpoint in this file. `?admin=<G…>` filters to a single operator's
   // actions; `?action=<label>` filters to a single action type.
-  app.get('/admin/audit-log', async (req, reply) => {
+  app.get('/admin/audit-log', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     // Require authentication — this endpoint surfaces IP addresses and admin
     // identities that are not appropriate for unauthenticated callers.
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
@@ -1851,6 +1886,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // never leaks across tests or restarts.
   let statsCache: { at: number; value: DAOStats } | null = null
   const statsGate = new ConcurrencyGate(Math.max(1, config.http.statsMaxConcurrent))
+  // Issue #674: /stats/history runs a comparably expensive aggregate on cache
+  // miss; its own gate sheds concurrent misses the same way /stats does.
+  const historyGate = new ConcurrencyGate(Math.max(1, config.http.statsMaxConcurrent))
 
   async function computeStats(): Promise<DAOStats> {
     const row = await queryOne<{
@@ -1869,6 +1907,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       principal_repaid: string | null
       value_defaulted: string | null
       quarantined_events: string
+      decode_error_events: string
       last_ledger: number | null
       observed_tip_ledger: number | null
       cursor_updated_at: string | null
@@ -1901,6 +1940,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
          (SELECT principal_repaid   FROM dao_totals WHERE id = 1)                  AS principal_repaid,
          (SELECT value_defaulted    FROM dao_totals WHERE id = 1)                  AS value_defaulted,
          (SELECT count(*) FROM failed_events WHERE resolved_at IS NULL)            AS quarantined_events,
+         (SELECT count(*) FROM events WHERE decode_error IS NOT NULL)             AS decode_error_events,
          -- Issue #289: indexer_cursor has one row per tailed contract now.
          -- Same "worst row wins" aggregation as /ready — last_ledger,
          -- observed_tip_ledger and cursor_updated_at must come from the
@@ -1980,6 +2020,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       principalRepaid: String(row?.principal_repaid ?? '0'),
       valueDefaulted: String(row?.value_defaulted ?? '0'),
       quarantinedEvents: Number(row?.quarantined_events ?? 0),
+      decodeErrorEvents: Number(row?.decode_error_events ?? 0),
       quarantineEscalatedAt: row?.quarantine_escalated_at ?? null,
       lastIndexedLedger: lastLedger,
       observedTipLedger: tipLedger,
@@ -2071,6 +2112,17 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       response: {
         200: {
           type: 'object',
+          // Issue #676: every field computeStats()/DAOStats returns is listed
+          // with its JSON type; `contracts` is the only optional key.
+          required: [
+            'totalMembers', 'activeMembers', 'totalLoanProposals', 'totalLoans',
+            'activeLoans', 'defaultedLoans', 'totalDefaultedValue', 'totalTreasuryProposals',
+            'totalStaked', 'totalContribution', 'stakingRatio', 'interestCollected',
+            'principalLent', 'principalRepaid', 'valueDefaulted', 'quarantinedEvents',
+            'quarantineEscalatedAt', 'lastIndexedLedger', 'observedTipLedger', 'ledgersBehind',
+            'estimatedLagSeconds', 'secondsSinceUpdate', 'indexerStale', 'connectedStreams',
+            'notificationFailures', 'reorgDetected', 'reorgHalt',
+          ],
           properties: {
             totalMembers: { type: 'integer' },
             activeMembers: { type: 'integer' },
@@ -2088,6 +2140,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
             principalRepaid: { type: 'string' },
             valueDefaulted: { type: 'string' },
             quarantinedEvents: { type: 'integer' },
+            decodeErrorEvents: { type: 'integer' },
             quarantineEscalatedAt: { type: ['string', 'null'] },
             lastIndexedLedger: { type: ['integer', 'null'] },
             observedTipLedger: { type: ['integer', 'null'] },
@@ -2218,7 +2271,9 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     const cached = await historyCache.get()
     if (cached) return cached
 
-    const rows = await query<{
+    try {
+      return await historyGate.run(async () => {
+        const rows = await query<{
       day: string
       principal_lent: string
       principal_repaid: string
@@ -2268,5 +2323,13 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
     }
     await historyCache.set(result)
     return result
+      })
+    } catch (err) {
+      if (err instanceof ConcurrencyLimitError) {
+        reply.header('Retry-After', String(config.http.statsRetryAfterSeconds))
+        return reply.code(503).send({ error: 'history temporarily unavailable; retry shortly' })
+      }
+      throw err
+    }
   })
 }

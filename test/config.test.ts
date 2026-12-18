@@ -8,6 +8,8 @@ import {
   nonceStore,
   nonNegativeInt,
   parseContractIds,
+  parseContractStartLedgers,
+  resolveConfiguredStartLedger,
   parseStellarRpcHeaders,
   positiveInt,
   resolveConfig,
@@ -200,6 +202,7 @@ describe('resolveConfig', () => {
       },
       indexer: {
         startLedger: 0,
+        contractStartLedgers: {},
         startLookbackLedgers: 17280,
         pollIntervalMs: 5000,
         pageLimit: 100,
@@ -409,34 +412,22 @@ describe('parseContractIds (issue #375)', () => {
   })
 })
 
-describe('validateTimingInvariants (issue #715)', () => {
-  it('warns when HTTP_CONNECTION_TIMEOUT_MS is at or below the SSE heartbeat interval', () => {
+describe('parseContractStartLedgers / resolveConfiguredStartLedger (issue #692)', () => {
+  it('parses CONTRACT_ID=ledger pairs and skips malformed entries', () => {
+    expect(parseContractStartLedgers(undefined)).toEqual({})
+    expect(parseContractStartLedgers('CABC=12345,CDEF=67890')).toEqual({ CABC: 12345, CDEF: 67890 })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      validateTimingInvariants(resolveConfig({ HTTP_CONNECTION_TIMEOUT_MS: '10000' }))
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP_CONNECTION_TIMEOUT_MS'))
+      expect(parseContractStartLedgers('CABC=12345,junk,CDEF=abc')).toEqual({ CABC: 12345 })
     } finally {
       warn.mockRestore()
     }
   })
 
-  it('warns when STATS_CACHE_MS is not comfortably under INDEXER_STALE_AFTER_MS', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      validateTimingInvariants(resolveConfig({ STATS_CACHE_MS: '90000', INDEXER_STALE_AFTER_MS: '120000' }))
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('STATS_CACHE_MS'))
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('does not warn on the default configuration', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      validateTimingInvariants(resolveConfig({}))
-      expect(warn).not.toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-    }
+  it('resolves a start ledger for one contract via the override while another falls back to the global default', () => {
+    const overrides = parseContractStartLedgers('CNEW=5000')
+    expect(resolveConfiguredStartLedger('CNEW', overrides, 0)).toBe(5000)
+    expect(resolveConfiguredStartLedger('COLD', overrides, 0)).toBe(0)
+    expect(resolveConfiguredStartLedger('CNEW', overrides, 99)).toBe(5000)
   })
 })

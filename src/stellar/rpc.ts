@@ -16,36 +16,46 @@ export const server = new rpc.Server(config.stellar.rpcUrl, {
 })
 
 /**
+ * Issue #721: classify an error as a rate limit (HTTP 429). Structured
+ * `code`/`status`/`statusCode` fields take priority. The message fallback
+ * uses a word-boundary match on '429' so digits that merely contain 429
+ * (e.g. 'ledger 142900 not found') are not misclassified and retried with
+ * a long backoff that delays the real error.
+ */
+export function isRateLimitedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown }
+  if (e.code === 429 || e.status === 429 || e.statusCode === 429) return true
+  if (typeof e.message !== 'string') return false
+  return /\b429\b/.test(e.message) || e.message.toLowerCase().includes('rate limit')
+}
+
+/**
  * Issue #528: Retry wrapper for RPC calls that hit rate limits (429 responses).
  *
- * Retries up to MAX_RETRIES times with exponential backoff when a 429 is detected.
- * Increments the ourdao_rpc_rate_limit_retries_total counter (labeled by operation)
- * on each retry attempt.
+ * Retries up to `config.stellar.rpcMaxRetries` times with exponential backoff
+ * (capped at `config.stellar.rpcMaxBackoffMs`, issue #722) when a 429 is
+ * detected. Increments the ourdao_rpc_rate_limit_retries_total counter
+ * (labeled by operation) on each retry attempt.
  *
  * @param operation - Human-readable operation name for logging and metrics (e.g., 'getLatestLedger', 'getEvents')
  * @param fn - The async function to execute (should be an RPC call)
  * @returns The result of fn
  */
-async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): Promise<T> {
-  const MAX_RETRIES = 5
+export async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): Promise<T> {
+  const maxRetries = config.stellar.rpcMaxRetries
+  const maxBackoffMs = config.stellar.rpcMaxBackoffMs
   const BASE_DELAY_MS = 1000
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn()
     } catch (err: unknown) {
-      const isRateLimit =
-        err &&
-        typeof err === 'object' &&
-        'message' in err &&
-        typeof err.message === 'string' &&
-        (err.message.includes('429') || err.message.toLowerCase().includes('rate limit'))
-
-      if (!isRateLimit) {
+      if (!isRateLimitedError(err)) {
         throw err
       }
 
-      if (attempt === MAX_RETRIES) {
+      if (attempt === maxRetries) {
         // Issue #548: distinct, higher-severity line marking that the retry
         // budget itself was exhausted — without this, the caller's generic
         // "poll error" log is indistinguishable from any other RPC failure,
@@ -53,7 +63,7 @@ async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): P
         // rate limiting" without manually counting the per-attempt warnings
         // above.
         console.error(
-          `[rpc] ${operation} exhausted rate-limit retry budget: giving up after ${attempt + 1} attempt(s) (${MAX_RETRIES} retries)`
+          `[rpc] ${operation} exhausted rate-limit retry budget: giving up after ${attempt + 1} attempt(s) (${maxRetries} retries)`
         )
         throw err
       }
@@ -61,9 +71,9 @@ async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): P
       // Rate limit detected — increment counter and retry with exponential backoff
       rpcRateLimitRetriesCounter.inc({ operation })
 
-      const delay = BASE_DELAY_MS * Math.pow(2, attempt)
+      const delay = Math.min(BASE_DELAY_MS * 2 ** attempt, maxBackoffMs)
       console.warn(
-        `[rpc] ${operation} rate-limited (429), retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_RETRIES})`
+        `[rpc] ${operation} rate-limited (429), retrying in ${delay}ms (attempt ${attempt + 1}/${maxRetries})`
       )
 
       await new Promise((resolve) => setTimeout(resolve, delay))
@@ -71,7 +81,7 @@ async function withRateLimitRetry<T>(operation: string, fn: () => Promise<T>): P
   }
 
   // This line is unreachable due to the throw in the loop, but TypeScript needs it
-  throw new Error(`[rpc] ${operation} failed after ${MAX_RETRIES} retries`)
+  throw new Error(`[rpc] ${operation} failed after ${maxRetries} retries`)
 }
 
 export async function getLatestLedger(): Promise<number> {
@@ -92,22 +102,31 @@ export async function getLatestLedgerInfo(): Promise<{ sequence: number; hash: s
 
 /**
  * Issues #127/#128: the ledger hash at `sequence`, for poller.ts's
- * hash-based reorg check — or `null` if it can't be determined. Never
- * rejects: `server.getLedgers` throws once `sequence` has aged out of its
- * retention window, and that must be treated the same as any other
- * "unverifiable" result, not bubbled up and left to wedge the caller's own
- * retry loop on an old, already-folded ledger.
+ * hash-based reorg check. Never rejects. Distinguishes a genuine
+ * "ledger not found in the response" (retention expiry) from a thrown
+ * RPC/network error — the latter is logged before being reported as
+ * unverifiable, so a silently broken endpoint isn't mistaken for an
+ * aged-out ledger.
  */
-export async function getLedgerHash(sequence: number): Promise<string | null> {
+export type LedgerHashLookup =
+  | { ok: true; hash: string }
+  | { ok: false; reason: 'retention' }
+  | { ok: false; reason: 'error'; message: string }
+
+export async function getLedgerHash(sequence: number): Promise<LedgerHashLookup> {
   try {
     const res = await withRateLimitRetry('getLedgerHash', () =>
       server.getLedgers({ startLedger: sequence, pagination: { limit: 1 } })
     )
     const ledger = res.ledgers?.[0]
-    if (!ledger || ledger.sequence !== sequence) return null
-    return ledger.hash
-  } catch {
-    return null
+    if (!ledger || ledger.sequence !== sequence) return { ok: false, reason: 'retention' }
+    return { ok: true, hash: ledger.hash }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error(
+      `[rpc] getLedgerHash(${sequence}) failed (not a retention expiry): ${message}`
+    )
+    return { ok: false, reason: 'error', message }
   }
 }
 

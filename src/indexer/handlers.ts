@@ -114,6 +114,13 @@ export function requireBool(ev: DecodedEvent, field: string): boolean {
   return v
 }
 
+/** Like requireBool, but a genuinely-absent value falls back instead of throwing. */
+export function optionalBool(ev: DecodedEvent, field: string, fallback = false): boolean {
+  const v = ev.fields[field]
+  if (v === undefined || v === null) return fallback
+  return requireBool(ev, field)
+}
+
 // ourdao-contracts' ProposalKind (contracts/dao/src/storage.rs) is a
 // fieldless enum — `Loan` or `Treasury`, no associated data. soroban-sdk's
 // #[contracttype] derive encodes that as a Symbol carrying the variant name;
@@ -176,13 +183,7 @@ async function notify(
 const weightOf = (ev: DecodedEvent): string => {
   const weight = ev.fields.weight
   if (weight == null) return '1'
-  // Validate weight as an amount when present to catch malformed values
-  const v = weight
-  const s = typeof v === 'number' && Number.isFinite(v) ? String(v) : v
-  if (typeof s !== 'string' || !/^\d+$/.test(s)) {
-    throw new FieldValidationError(ev, 'weight', `must be a non-negative decimal-integer amount, got ${JSON.stringify(v)}`)
-  }
-  return s
+  return requireAmount(ev, 'weight')
 }
 
 type Handler = (client: PoolClient, ev: DecodedEvent) => Promise<void>
@@ -265,10 +266,13 @@ const handlers: Record<string, Handler> = {
     const proposalId = requireId(ev, 'proposal_id')
     const newAmount = requireAmount(ev, 'new_amount')
     const totalRepayment = requireAmount(ev, 'total_repayment')
+    // Guard on `pending` so a redelivered or out-of-order `loan_edit` cannot
+    // rewrite amount/total_repayment on an already-resolved proposal (matches
+    // loan_wait/loan_rej/loan_exp).
     await client.query(
       `UPDATE loan_proposals
          SET amount = $2, total_repayment = $3, updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1 AND status = 'pending'`,
       [proposalId, newAmount, totalRepayment]
     )
   },
@@ -365,8 +369,20 @@ const handlers: Record<string, Handler> = {
     // due_time is a unix-seconds timestamp on the contract side; convert for
     // the TIMESTAMPTZ column. Always null today since the event doesn't
     // carry it yet (see the comment on EVENT_FIELDS.loan_appr) — genuinely
-    // optional, so it keeps the coercion-friendly reading.
-    const dueTime = f.due_time == null ? null : new Date(Number(f.due_time) * 1000)
+    // optional, so null/undefined folds as NULL unchanged. When present, the
+    // value must coerce to a finite number; a non-numeric or NaN value would
+    // produce new Date(NaN), an Invalid Date, which the pg driver rejects
+    // with a raw Postgres error instead of a clean FieldValidationError
+    // (issue #693). Validate first, same treatment loan_vote's weight gets.
+    let dueTime: Date | null = null
+    if (f.due_time != null) {
+      const raw = f.due_time
+      const secs = typeof raw === 'number' ? raw : (typeof raw === 'string' ? Number(raw) : NaN)
+      if (!Number.isFinite(secs)) {
+        throw new FieldValidationError(ev, 'due_time', `must be a finite unix-seconds timestamp, got ${JSON.stringify(raw)}`)
+      }
+      dueTime = new Date(secs * 1000)
+    }
     const loanIns = await client.query<{ is_new: boolean }>(
       `INSERT INTO loans (id, borrower, amount, total_repayment, outstanding, status, approved_ledger, due_time, updated_at)
        VALUES ($1, $2, $3, $4, $4, 'active', $5, $6, now())
@@ -544,7 +560,6 @@ const handlers: Record<string, Handler> = {
   },
 
   async tre_prop(client, ev) {
-    const f = ev.fields
     const id = requireId(ev, 'id')
     const amount = requireAmount(ev, 'amount')
     const destination = requireAddr(ev, 'destination')
@@ -554,7 +569,7 @@ const handlers: Record<string, Handler> = {
        ON CONFLICT (id) DO UPDATE
          SET amount = EXCLUDED.amount, destination = EXCLUDED.destination,
              private = EXCLUDED.private, updated_at = now()`,
-      [id, amount, destination, f.private === true, ev.ledger]
+      [id, amount, destination, optionalBool(ev, 'private', false), ev.ledger]
     )
   },
 
@@ -731,10 +746,10 @@ export const channelMap: Record<string, StreamChannel | StreamChannel[]> = {
   loan_vote: STREAM_CHANNELS.loan_proposals,
   loan_wait: STREAM_CHANNELS.loan_proposals,
   loan_rej: STREAM_CHANNELS.loan_proposals,
-  loan_appr: [STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans],
+  loan_appr: [STREAM_CHANNELS.loan_proposals, STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
   loan_exp: STREAM_CHANNELS.loan_proposals,
-  loan_rpy: STREAM_CHANNELS.loans,
-  loan_dflt: STREAM_CHANNELS.loans,
+  loan_rpy: [STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
+  loan_dflt: [STREAM_CHANNELS.loans, STREAM_CHANNELS.members],
 
   tre_prop: STREAM_CHANNELS.treasury_proposals,
   tre_vote: STREAM_CHANNELS.treasury_proposals,
@@ -775,6 +790,7 @@ export async function applyEvent(
   // whatever fraction of events those are from that picture.
   await getTracer().startActiveSpan('indexer.apply_event', async (span) => {
     span.setAttribute('event.symbol', ev.symbol)
+    span.setAttribute('event.contract_id', ev.contractId)
     if (typeof ev.ledger === 'number') span.setAttribute('event.ledger', ev.ledger)
     span.setAttribute('event.has_handler', handler !== undefined)
     const startedAt = performance.now()

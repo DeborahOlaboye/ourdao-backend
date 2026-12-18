@@ -884,7 +884,7 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
       reply.header('Retry-After', String(streamLimits.retryAfterSeconds))
       return reply.code(503).send({
         error: 'Too many concurrent stream connections from this address',
-        connectedStreams: connectedClients.size,
+        connectedStreams: ipCount,
         maxConnectionsPerIp: streamLimits.maxConnectionsPerIp,
       })
     }

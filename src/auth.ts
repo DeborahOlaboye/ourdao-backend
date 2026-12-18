@@ -1,5 +1,5 @@
 import { Keypair, StrKey, MuxedAccount } from '@stellar/stellar-sdk'
-import { logger } from './lib/logger.js'
+import { logger, formatAddress } from './lib/logger.js'
 import { randomBytes } from 'crypto'
 import type { Pool } from 'pg'
 import { config } from './config.js'
@@ -245,15 +245,6 @@ export interface NonceStore {
   shutdown(): Promise<void>
 }
 
-// A member's address is their on-chain identity — logging it in full on every
-// request links identity to request timing (issue #133). Truncate the way a
-// block explorer does (first 4 / last 4 chars) so debug output stays useful
-// for eyeballing without writing the full address to disk on every request.
-function truncateAddress(address: string): string {
-  if (address.length <= 10) return address
-  return `${address.slice(0, 4)}…${address.slice(-4)}`
-}
-
 // In-memory nonce store for development
 export class MemoryNonceStore implements NonceStore {
   // Issue #180: support multiple nonces per address by keying on the nonce itself
@@ -312,7 +303,7 @@ export class MemoryNonceStore implements NonceStore {
     // Check per-address nonce limit (issue #180)
     const addressIssueCount = this.addressIssueCounts.get(address) ?? 0
     if (addressIssueCount >= this.maxNoncesPerAddress) {
-      throw new NonceStoreCapacityError(`Too many outstanding nonces for ${truncateAddress(address)}`)
+      throw new NonceStoreCapacityError(`Too many outstanding nonces for ${formatAddress(address)}`)
     }
 
     // Issue #266: Generate a timestamp-prefixed nonce (12 hex chars timestamp + 52 hex chars random = 64)
@@ -331,7 +322,7 @@ export class MemoryNonceStore implements NonceStore {
     this.addressIssueCounts.set(address, addressIssueCount + 1)
     authStats.challengesIssued++
 
-    logger?.debug(`[auth] Issued nonce for ${truncateAddress(address)} (${addressIssueCount + 1} outstanding)`)
+    logger?.debug(`[auth] Issued nonce for ${formatAddress(address)} (${addressIssueCount + 1} outstanding)`)
 
     return nonce
   }
@@ -466,7 +457,7 @@ export class PostgresNonceStore implements NonceStore {
       throw new NonceStoreCapacityError()
     }
     if (count && Number(count.address_total) >= MAX_NONCES_PER_ADDRESS) {
-      throw new NonceStoreCapacityError(`Too many outstanding nonces for ${truncateAddress(address)}`)
+      throw new NonceStoreCapacityError(`Too many outstanding nonces for ${formatAddress(address)}`)
     }
 
     // Issue #179: make this atomic to prevent concurrent challenges clobbering each other.
@@ -491,7 +482,7 @@ export class PostgresNonceStore implements NonceStore {
 
     if (result.rows.length > 0) {
       authStats.challengesIssued++
-      logger?.debug(`[auth] Issued nonce for ${truncateAddress(address)}`)
+      logger?.debug(`[auth] Issued nonce for ${formatAddress(address)}`)
       return result.rows[0].nonce
     }
 
@@ -545,7 +536,7 @@ export function verifySignature(
   const type = classifyStellarAddress(address)
 
   if (type === 'invalid') {
-    logger?.warn(`[auth] verification failed: reason=unsupported_address_type address=${truncateAddress(address)}`)
+    logger?.warn(`[auth] verification failed: reason=unsupported_address_type address=${formatAddress(address)}`)
     authStats.verificationsFailed.unsupportedAddressType++
     return { ok: false, status: 400, error: 'Unrecognized Stellar address format' }
   }
@@ -555,7 +546,7 @@ export function verifySignature(
   // ed25519 signature at all. Unsupported here; see README "Security notes".
   // Follow-up for `__check_auth` verification: tracked separately.
   if (type === 'contract') {
-    logger?.warn(`[auth] verification failed: reason=unsupported_address_type address=${truncateAddress(address)} type=contract`)
+    logger?.warn(`[auth] verification failed: reason=unsupported_address_type address=${formatAddress(address)} type=contract`)
     authStats.verificationsFailed.unsupportedAddressType++
     return {
       ok: false,
@@ -572,7 +563,7 @@ export function verifySignature(
     try {
       ed25519Address = MuxedAccount.fromAddress(address, '0').baseAccount().accountId()
     } catch (error) {
-      logger?.warn(`[auth] verification failed: reason=malformed_muxed_address address=${truncateAddress(address)}`)
+      logger?.warn(`[auth] verification failed: reason=malformed_muxed_address address=${formatAddress(address)}`)
       authStats.verificationsFailed.unsupportedAddressType++
       return { ok: false, status: 400, error: 'Malformed muxed (M…) address' }
     }
@@ -585,7 +576,7 @@ export function verifySignature(
   const signatureBuffer = Buffer.from(signature, 'base64')
   if (signatureBuffer.length !== ED25519_SIGNATURE_BYTES) {
     logger?.warn(
-      `[auth] verification failed: reason=malformed_encoding address=${truncateAddress(address)} decoded_bytes=${signatureBuffer.length} expected=${ED25519_SIGNATURE_BYTES}`
+      `[auth] verification failed: reason=malformed_encoding address=${formatAddress(address)} decoded_bytes=${signatureBuffer.length} expected=${ED25519_SIGNATURE_BYTES}`
     )
     authStats.verificationsFailed.malformedEncoding++
     return { ok: false, status: 401, error: 'Invalid signature' }
@@ -595,15 +586,15 @@ export function verifySignature(
   try {
     const keypair = Keypair.fromPublicKey(ed25519Address)
     if (!keypair.verify(data, signatureBuffer)) {
-      logger?.warn(`[auth] verification failed: reason=invalid_signature address=${truncateAddress(address)}`)
+      logger?.warn(`[auth] verification failed: reason=invalid_signature address=${formatAddress(address)}`)
       authStats.verificationsFailed.invalidSignature++
       return { ok: false, status: 401, error: 'Invalid signature' }
     }
-    logger?.info(`[auth] verification succeeded: address=${truncateAddress(address)}`)
+    logger?.info(`[auth] verification succeeded: address=${formatAddress(address)}`)
     authStats.verificationsSucceeded++
     return { ok: true, ed25519Address }
   } catch (error) {
-    logger?.warn(`[auth] verification failed: reason=invalid_signature address=${truncateAddress(address)} error=${(error as Error).message}`)
+    logger?.warn(`[auth] verification failed: reason=invalid_signature address=${formatAddress(address)} error=${(error as Error).message}`)
     authStats.verificationsFailed.invalidSignature++
     return { ok: false, status: 401, error: 'Invalid signature' }
   }
@@ -673,7 +664,7 @@ export async function authenticateRequest(
   // Check if this address is currently under backoff (issue #184, #507)
   if (failureTracker && !failureTracker.isAllowed(address)) {
     const backoffMs = failureTracker.getRemainingBackoff(address)
-    logger?.warn(`[auth] authentication blocked: reason=backoff address=${truncateAddress(address)} backoff_ms=${backoffMs}`)
+    logger?.warn(`[auth] authentication blocked: reason=backoff address=${formatAddress(address)} backoff_ms=${backoffMs}`)
     return {
       authenticated: false,
       status: 429,
@@ -697,7 +688,7 @@ export async function authenticateRequest(
   // a regex first so the subsequent parseInt is known-safe, and reject anything that
   // does not match the expected format immediately without touching the store.
   if (!NONCE_FORMAT_RE.test(nonce)) {
-    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${truncateAddress(address)} detail=malformed_format`)
+    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${formatAddress(address)} detail=malformed_format`)
     authStats.verificationsFailed.invalidNonce++
     failureTracker?.recordFailure(address)
     return { authenticated: false, status: 401, error: 'Invalid or expired nonce' }
@@ -710,7 +701,7 @@ export async function authenticateRequest(
   const maxAge = config.db.nonceTtlMs
   const age = Date.now() - timestampMs
   if (!Number.isFinite(timestampMs) || age > maxAge || age < 0) {
-    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${truncateAddress(address)} detail=expired_or_future age_ms=${age}`)
+    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${formatAddress(address)} detail=expired_or_future age_ms=${age}`)
     authStats.verificationsFailed.invalidNonce++
     failureTracker?.recordFailure(address)
     return { authenticated: false, status: 401, error: 'Invalid or expired nonce' }
@@ -719,7 +710,7 @@ export async function authenticateRequest(
   // Check if the nonce is valid and hasn't been used
   const nonceValid = await nonceStore.consume(address, nonce)
   if (!nonceValid) {
-    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${truncateAddress(address)}`)
+    logger?.warn(`[auth] authentication failed: reason=invalid_nonce address=${formatAddress(address)}`)
     authStats.verificationsFailed.invalidNonce++
     failureTracker?.recordFailure(address)
     return { authenticated: false, status: 401, error: 'Invalid or expired nonce' }
@@ -730,13 +721,13 @@ export async function authenticateRequest(
   // to act on another address, and this must match the ownership check in
   // PATCH /notifications/:id/read for the same condition (issue #134).
   if (targetAddress && targetAddress !== address) {
-    logger?.warn(`[auth] authentication failed: reason=address_mismatch authenticated=${truncateAddress(address)} target=${truncateAddress(targetAddress)}`)
+    logger?.warn(`[auth] authentication failed: reason=address_mismatch authenticated=${formatAddress(address)} target=${formatAddress(targetAddress)}`)
     authStats.verificationsFailed.addressMismatch++
     // Don't count address mismatch toward backoff — it's not a brute-force attempt
     return { authenticated: false, status: 403, error: 'Cannot modify notifications for another address' }
   }
 
-  logger?.info(`[auth] authentication succeeded: address=${truncateAddress(address)}`)
+  logger?.info(`[auth] authentication succeeded: address=${formatAddress(address)}`)
   failureTracker?.recordSuccess(address)
   return { authenticated: true, address, ed25519Address: sig.ed25519Address }
 }

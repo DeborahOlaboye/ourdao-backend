@@ -281,3 +281,52 @@ describe('migrate() migration lock timeout is configurable (issue #590)', () => 
     }
   })
 })
+
+// Issue #703: migrate() must run -- no-transaction migrations outside
+// BEGIN/COMMIT, and must still wrap normal migrations in a transaction.
+describe('migrate() -- no-transaction marker (issue #703)', () => {
+  const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '../src/db/migrations')
+
+  it('applies a no-transaction migration without wrapping it in BEGIN/COMMIT', async () => {
+    // A synthetic migration that creates a table with IF NOT EXISTS — safe to
+    // re-run if something goes wrong. Version 999990 is far outside any real
+    // migration range.
+    const fixturePath = join(migrationsDir, '999990_test_no_transaction.sql')
+    await writeFile(
+      fixturePath,
+      '-- compat: backward-compatible\n-- no-transaction\nCREATE TABLE IF NOT EXISTS test_no_tx_fixture (id INT);\n'
+    )
+    try {
+      await expect(migrate()).resolves.toBeUndefined()
+
+      // The migration was recorded.
+      const recorded = await pool.query('SELECT version FROM schema_migrations WHERE version = 999990')
+      expect(recorded.rows).toHaveLength(1)
+
+      // The table it created actually exists.
+      const tableExists = await pool.query(
+        `SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'test_no_tx_fixture'`
+      )
+      expect(tableExists.rows).toHaveLength(1)
+    } finally {
+      await unlink(fixturePath).catch(() => undefined)
+      await pool.query('DELETE FROM schema_migrations WHERE version = 999990').catch(() => undefined)
+      await pool.query('DROP TABLE IF EXISTS test_no_tx_fixture').catch(() => undefined)
+    }
+  })
+
+  it('a normal (transactional) migration is still wrapped in BEGIN/COMMIT and rolled back on failure', async () => {
+    // Re-use the existing broken-migration test pattern to confirm the
+    // transactional path still works. Version 999991 is distinct from the
+    // no-transaction fixture above.
+    const badPath = join(migrationsDir, '999991_test_tx_rollback.sql')
+    await writeFile(badPath, '-- compat: backward-compatible\nTHIS IS NOT VALID SQL;\n')
+    try {
+      await expect(migrate()).rejects.toThrow(/999991_test_tx_rollback\.sql failed/)
+      const recorded = await pool.query('SELECT 1 FROM schema_migrations WHERE version = 999991')
+      expect(recorded.rows).toHaveLength(0)
+    } finally {
+      await unlink(badPath).catch(() => undefined)
+    }
+  })
+})
