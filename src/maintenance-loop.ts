@@ -22,7 +22,9 @@ export function runMaintenanceLoop(
   signal: AbortSignal,
   deps: Partial<MaintenanceLoopDeps> = {}
 ): { stopped: Promise<void> } {
-  const createClient = deps.createClient ?? createDedicatedClient
+  // Issue #723: suffix distinguishes the VACUUM/maintenance connection from
+  // the /api/stream LISTEN connection in pg_stat_activity.
+  const createClient = deps.createClient ?? (() => createDedicatedClient('-maintenance'))
   const run = deps.run ?? runMaintenance
   const intervalMs = deps.intervalMs ?? config.maintenance.intervalMs
 

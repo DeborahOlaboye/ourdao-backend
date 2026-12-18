@@ -285,6 +285,13 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // Issue #284: custom headers (API key, bearer token) for managed/private
     // Soroban RPC providers. Never log this value — see parseStellarRpcHeaders.
     rpcHeaders: parseStellarRpcHeaders(env.STELLAR_RPC_HEADERS),
+    // Issue #722: max times a rate-limited Soroban RPC call is retried
+    // before giving up (withRateLimitRetry in src/stellar/rpc.ts).
+    rpcMaxRetries: int(env, 'STELLAR_RPC_MAX_RETRIES', 5),
+    // Issue #722: upper bound on the exponential backoff between those
+    // retries, so a managed provider with a stricter rate-limit policy can
+    // tune aggressiveness without editing source.
+    rpcMaxBackoffMs: int(env, 'STELLAR_RPC_MAX_BACKOFF_MS', 32_000),
     networkPassphrase: str(env, 'NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
     // Stellar's nominal ledger close time (issue #139) — used by `/ready` to
     // turn a ledger-count lag into an estimated seconds-behind figure. Not an
