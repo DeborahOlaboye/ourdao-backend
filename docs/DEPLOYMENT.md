@@ -402,6 +402,19 @@ Migrations have **no down path**. Instead, every migration must be **backward-co
 
 Each file under `src/db/migrations/` declares this on its first line (`-- compat: backward-compatible` or `-- compat: breaking (<reason>)`), and `test/migration-policy.test.ts` fails on a missing annotation or on a destructive statement (`DROP COLUMN`, `RENAME`, `ALTER COLUMN … TYPE`, `SET NOT NULL`, `ADD CONSTRAINT`, …) in a file annotated compatible. CONTRIBUTING's "Schema changes" makes this a review requirement.
 
+### Example: widening a column type
+
+Migration `0001_widen_vote_columns.sql` changed `votes_for` and `votes_against` on `loan_proposals` and `treasury_proposals` from `INTEGER` to `NUMERIC(40,0)` in one `ALTER COLUMN ... TYPE`. That was a reasonable one-shot change for these small tables: the table rewrite and its lock were expected to be short. Do not assume the same is safe for a large or busy table. PostgreSQL may rewrite the table while holding a strong lock, blocking reads or writes for the duration.
+
+For a large table, use an expand/backfill/swap/contract rollout over separate releases:
+
+1. **Expand:** add a nullable `NUMERIC(40,0)` replacement column in a backward-compatible migration. Keep the existing `INTEGER` column and keep the old application release working.
+2. **Backfill and synchronize:** deploy code that writes both columns while continuing to read the old column. After every old application instance has been replaced, backfill existing rows in bounded batches from the old column to the new one. Check that the values agree and that the backfill is complete. If old and new application versions must overlap while writing, use a synchronization mechanism that also covers writes from the old version; new-version dual writes alone do not do that.
+3. **Swap reads:** in a later release, read from the new column. Keep the old column during the rollback window, and retain dual writes only as long as supported older code needs them.
+4. **Contract:** after no supported application version reads or writes the old column, drop it in a later migration and remove the compatibility code.
+
+Apply the final shape to `src/db/schema.sql` as well as writing each migration for existing databases. For the vote-column change, the replacement columns would hold the same tallies as the `votes_for`/`votes_against` columns widened by migration `0001`; the staged approach avoids making a large table endure that one-shot type rewrite.
+
 ## Rolling back a bad deploy
 
 Migrations run automatically on boot, so starting the previous image does **not** undo the schema — the database stays at the newer version. Rolling back the image is safe exactly when every migration applied since that image's release is backward-compatible.
