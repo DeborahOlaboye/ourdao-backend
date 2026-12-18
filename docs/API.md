@@ -17,6 +17,20 @@ nothing to continue from). A client should always resubmit `nextCursor`
 under whichever parameter `nextCursorParam` names, rather than assuming a
 fixed relationship between `order` and the next parameter.
 
+## GET /api/events `?decode_error=` filter
+
+`GET /api/events` accepts an optional tri-state `decode_error` query filter
+for rows whose topic/data tuple failed `scValToNative` decoding (the raw row
+is kept with a non-null `decode_error` rather than dropped):
+
+- omitted — no filter; return every row
+- `?decode_error=true` — only rows with a non-null `decode_error`
+- `?decode_error=false` — only successfully-decoded rows
+
+Any other value is a `400`. The live count of rows with a non-null
+`decode_error` is exposed as `/api/stats`'s `decodeErrorEvents`, analogous to
+`quarantinedEvents`.
+
 ## Server-Sent Events (SSE) Stream
 
 The `/api/stream` endpoint provides real-time notifications for DAO state changes via Server-Sent Events (SSE), an HTTP-based push protocol built into browsers through the `EventSource` API.
@@ -88,7 +102,7 @@ data: {"type":"heartbeat","timestamp":1729015234567}
 A state change occurred in a subscribed channel.
 
 ```
-event: message
+event: notification
 id: 512046
 data: {"type":"notification","channel":"loans","payload":{"ledger":512046},"timestamp":1729015240123}
 
@@ -104,7 +118,7 @@ data: {"type":"notification","channel":"loans","payload":{"ledger":512046},"time
 **Sub-case: `disconnect` payload.** When the server's shared Postgres LISTEN connection drops (the shared listener's connection `error` handler in `src/api/stream.ts`), every connected client is sent a `notification` whose payload is a disconnect signal rather than a data change:
 
 ```
-event: message
+event: notification
 id: 512046
 data: {"type":"notification","channel":"loans","payload":{"type":"disconnect","reason":"database_connection_lost","message":"Database connection lost, please reconnect"},"timestamp":1729015241000}
 
@@ -117,7 +131,7 @@ The payload has no `ledger` field and no `channel` of its own; the outer `channe
 Sent to reconnecting clients who provide a `Last-Event-ID` header. Tells the client whether they missed changes while disconnected.
 
 ```
-event: message
+event: resync
 id: 512047
 data: {"type":"resync","payload":{"missed":true,"lastKnownLedger":512045},"timestamp":1729015245678}
 
@@ -129,17 +143,6 @@ data: {"type":"resync","payload":{"missed":true,"lastKnownLedger":512045},"times
 - `lastKnownLedger`: The ledger the server knew about when the client reconnected
 
 Fresh connections (no `Last-Event-ID`) receive no `resync` event.
-
-#### 4. Error
-
-Sent when an error occurs on the server side (rare—connection usually closes instead).
-
-```
-event: message
-id: 512048
-data: {"type":"error","payload":{"message":"internal error"},"timestamp":1729015250123}
-
-```
 
 ### Reconnection and Missed Changes
 
@@ -155,41 +158,36 @@ The server compares this against the current known ledger. If changes occurred w
 // Basic connection to all channels
 const eventSource = new EventSource("/api/stream");
 
-eventSource.addEventListener("message", (event) => {
+// SSE frames use a custom event name matching each message type
+// (`event: notification`, `event: resync`, `event: heartbeat`), so a
+// generic "message" listener never fires. Register per-type listeners.
+eventSource.addEventListener("notification", (event) => {
   const message = JSON.parse(event.data);
-
-  switch (message.type) {
-    case "heartbeat":
-      console.log("Connection alive");
-      break;
-
-    case "notification":
-      if (message.payload.type === "disconnect") {
-        // Server lost its database connection; not a data change.
-        // EventSource reconnects on its own and a resync follows.
-        console.warn("Stream disconnect:", message.payload.reason);
-        break;
-      }
-      console.log(
-        `Change on ${message.channel} at ledger ${message.payload.ledger}`,
-      );
-      // Refetch the relevant data from REST endpoints
-      if (message.channel === "loans") {
-        fetchLoans(); // Your refetch function
-      }
-      break;
-
-    case "resync":
-      if (message.payload.missed) {
-        console.log("Missed changes while disconnected, refetching...");
-        refetchAll(); // Your full refetch function
-      }
-      break;
-
-    case "error":
-      console.error("Stream error:", message.payload.message);
-      break;
+  if (message.payload.type === "disconnect") {
+    // Server lost its database connection; not a data change.
+    // EventSource reconnects on its own and a resync follows.
+    console.warn("Stream disconnect:", message.payload.reason);
+    return;
   }
+  console.log(
+    `Change on ${message.channel} at ledger ${message.payload.ledger}`,
+  );
+  // Refetch the relevant data from REST endpoints
+  if (message.channel === "loans") {
+    fetchLoans(); // Your refetch function
+  }
+});
+
+eventSource.addEventListener("resync", (event) => {
+  const message = JSON.parse(event.data);
+  if (message.payload.missed) {
+    console.log("Missed changes while disconnected, refetching...");
+    refetchAll(); // Your full refetch function
+  }
+});
+
+eventSource.addEventListener("heartbeat", () => {
+  console.log("Connection alive");
 });
 
 eventSource.addEventListener("error", (event) => {

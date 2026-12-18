@@ -282,6 +282,22 @@ describe('API: proposals, stats, events, admin/log', () => {
     }
   })
 
+  it('a first-ever failed computation returns the normal database failure, not a false stale claim (issue #553)', async () => {
+    // Distinct from the issue #566 case above: with no prior successful
+    // statsCache value to fall back to, the README's documented contract is
+    // that recompute failure surfaces as the normal database failure — it
+    // must not claim staleness for a value that was never cached.
+    const queryFailure = vi.spyOn(pool, 'query').mockRejectedValueOnce(new Error('database unavailable'))
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/stats' })
+      expect(res.statusCode).toBe(500)
+      expect(res.headers['x-data-stale']).toBeUndefined()
+      expect(res.json()).toEqual({ error: 'internal server error', code: 'INTERNAL_ERROR', correlationId: expect.any(String) })
+    } finally {
+      queryFailure.mockRestore()
+    }
+  })
+
   it('sheds a blocked stats recompute while an ordinary read still succeeds', async () => {
     // This is deliberately a real Postgres test. An ACCESS EXCLUSIVE lock
     // makes the aggregate wait on `members`; while it occupies the one stats

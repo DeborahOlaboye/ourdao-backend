@@ -178,6 +178,10 @@ provided per request and never stored as a deploy-time secret.
 
 Setting it to `*` is supported as an explicit opt-in and logs a warning at startup.
 
+### `PUBLIC_API_URL`
+
+**Defaults to `http://localhost:4000`.** Set this to the public base URL of the deployed API (e.g. `https://api.ourdao.xyz`). Swagger UI's "Try it out" and the generated `openapi.json` `servers[]` entry use this value so clients target the real deployment instead of localhost.
+
 ### `NETWORK_PASSPHRASE`
 
 Defaults to the Stellar testnet passphrase. For mainnet set it to:
@@ -205,6 +209,7 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `PORT` | `4000` | API listen port. |
 | `HOST` | `0.0.0.0` | API listen address. |
 | `CORS_ORIGIN` | `http://localhost:3000` | **Set to the real frontend origin in production.** See above. |
+| `PUBLIC_API_URL` | `http://localhost:4000` | **Set to the real API base URL in production.** Used for Swagger/OpenAPI `servers[]`. See above. |
 | `CONTRACT_ID` | _(none)_ | **Required.** The deployed OurDAO contract id. |
 | `SOROBAN_RPC_URL` | testnet | Set to your preferred RPC endpoint. Public endpoints are rate-limited. |
 | `NETWORK_PASSPHRASE` | testnet | **Set to mainnet passphrase for mainnet deployments.** |
@@ -215,10 +220,10 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `DB_IDLE_TIMEOUT_MS` | `30000` | Idle pooled connections are closed after this long. `0` disables eviction. |
 | `DB_APPLICATION_NAME` | `ourdao-api` / `ourdao-worker` | `pg_stat_activity.application_name`. Leave unset so each process names itself. |
 | `NONCE_STORE` | `postgres` | Keep `postgres` for multi-instance API. |
-| `START_LEDGER` | `0` | **Set to the contract's deploy ledger on first boot.** See above. Process-global across `CONTRACT_IDS`. |
-| `CONTRACT_START_LEDGERS` | (unset) | Per-contract `START_LEDGER` overrides: `CABC=12345,CDEF=67890`. Absent contracts fall back to `START_LEDGER`. |
-| `START_LOOKBACK_LEDGERS` | `17280` | Used only when `START_LEDGER=0`. Process-global across `CONTRACT_IDS`. |
-| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). |
+| `START_LEDGER` | `0` | **Set to the contract's deploy ledger on first boot.** See above. |
+| `START_LOOKBACK_LEDGERS` | `17280` | Used only when `START_LEDGER=0`. |
+| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). **Each tailed contract in `CONTRACT_IDS` makes its own `getLatestLedger`/`getLedgerHash` RPC calls per tick**, independent of event volume — budget roughly 2–3 RPC calls per contract per tick (plus one `getEvents` page per contract). A second or third `CONTRACT_IDS` entry multiplies RPC call volume linearly with contract count, not just with event volume. A per-tick shared-tip cache is not used: multi-contract tailing keeps each contract's backoff/failure state independent on purpose (issue #289), and a shared tip would couple those failure domains. Budget for ~N×(2–3) RPC calls per `POLL_INTERVAL_MS` instead. |
+| `REORG_GRACE_WINDOW_LEDGERS` | `10` | Ledgers of RPC tip backward-drift tolerated before treating it as a reorg rather than multi-node RPC failover. |
 | `EVENTS_PAGE_LIMIT` | `100` | Events fetched per RPC call. |
 | `POLL_MAX_BACKOFF_MS` | `60000` | Cap for exponential backoff after consecutive poll failures. |
 | `DRAIN_MAX_PAGES` | `20` | Max pages drained per poll cycle when catching up. |

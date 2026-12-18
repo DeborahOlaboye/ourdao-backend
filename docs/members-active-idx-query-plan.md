@@ -98,3 +98,21 @@ indexes stay.
 `src/db/migrations/0034_members_active_joined_ledger_idx.sql` adds
 `members_active_joined_ledger_idx`, and `src/db/schema.sql` is updated to
 match.
+
+## Addendum (issue #557)
+
+Issue #557 asks this document's exact question independently: at what scale
+does `GET /api/members`' full-table-scan-and-sort become expensive enough to
+justify a supporting partial index, and does the Redis cache already make it
+moot. The "Before"/"Candidate index" measurements above answer it --
+`members_active_joined_ledger_idx` (migration 0034) is already live, taking
+the query from ~175ms (Seq Scan + Sort at 200k seeded members, ~154k active)
+to ~0.4ms (Index Scan + Limit).
+
+The Redis read-through cache (`getOrSetCache`, `src/cache/redis.ts`,
+`config.cache.memberCacheTtlSeconds`) sits in front of this query and bounds
+how often any cache miss happens at all, across every caller sharing the
+same `limit` -- it doesn't change the per-miss cost analyzed here, which is
+exactly what this index improves. The two are complementary, not
+alternatives: the cache limits *how often* the query runs; the index
+determines *how much each run costs* when it does.

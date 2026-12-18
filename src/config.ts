@@ -105,48 +105,14 @@ export function parseContractIds(raw: string | undefined): string[] {
 }
 
 /**
- * Parse the CONTRACT_START_LEDGERS env var into a per-contract START_LEDGER
- * override map (issue #692). Format: `CONTRACT_ID=ledger` pairs separated by
- * commas, e.g. `CABC=12345,CDEF=67890`. Contracts absent from the map fall
- * back to the process-global START_LEDGER. Malformed entries are skipped with
- * a warning rather than poisoning the whole map.
+ * Parse the ADMIN_ALLOWLIST env var (issue #675) into uppercase Stellar
+ * addresses. Comma-separated, trimmed, de-duplicated. Empty/unset means no
+ * address may invoke admin actions (fail closed) — operators must opt in.
  */
-export function parseContractStartLedgers(raw: string | undefined): Record<string, number> {
+export function parseAdminAllowlist(raw: string | undefined): string[] {
   const trimmed = (raw ?? '').trim()
-  if (trimmed === '') return {}
-  const out: Record<string, number> = {}
-  for (const entry of trimmed.split(',')) {
-    const pair = entry.trim()
-    if (pair === '') continue
-    const eq = pair.indexOf('=')
-    if (eq <= 0) {
-      console.warn(`[config] Invalid CONTRACT_START_LEDGERS entry "${pair}" — expected CONTRACT_ID=ledger.`)
-      continue
-    }
-    const id = pair.slice(0, eq).trim()
-    const ledger = Number(pair.slice(eq + 1).trim())
-    if (id === '' || !Number.isInteger(ledger) || ledger < 0) {
-      console.warn(`[config] Invalid CONTRACT_START_LEDGERS entry "${pair}" — expected CONTRACT_ID=ledger.`)
-      continue
-    }
-    out[id] = ledger
-  }
-  return out
-}
-
-/**
- * Issue #692: pick the configured cold-start ledger for one contract. Looks up
- * the per-contract override first, then falls back to the process-global
- * START_LEDGER. Returns 0 when the caller should apply the lookback heuristic
- * (latest - START_LOOKBACK_LEDGERS).
- */
-export function resolveConfiguredStartLedger(
-  contractId: string | undefined,
-  overrides: Record<string, number>,
-  globalStartLedger: number
-): number {
-  const override = contractId !== undefined ? overrides[contractId] : undefined
-  return override ?? globalStartLedger
+  if (trimmed === '') return []
+  return [...new Set(trimmed.split(',').map((a) => a.trim().toUpperCase()).filter(Boolean))]
 }
 
 /**
@@ -360,6 +326,9 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // than transient and quarantines the offending event(s) instead of
     // retrying forever (issue #43).
     quarantineAfterFailures: positiveInt(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
+    // How many ledgers of RPC tip backward-drift to tolerate before treating
+    // it as a genuine reorg rather than multi-node RPC failover (issue #257).
+    reorgGraceWindowLedgers: int(env, 'REORG_GRACE_WINDOW_LEDGERS', 10),
     // When CONTRACT_ID no longer matches the contract the saved cursor was
     // last advanced for (a redeploy — the contract has no upgrade path), the
     // indexer refuses to start so two deployments' state can't merge (issue
@@ -418,6 +387,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     enabled: bool(env, 'OTEL_ENABLED', false),
     exporterOtlpEndpoint: str(env, 'OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318/v1/traces'),
     serviceName: str(env, 'OTEL_SERVICE_NAME', 'ourdao-backend'),
+  },
+  // Issue #675: addresses allowed to invoke admin write actions (re-evaluate,
+  // batch-resolve, clear-reorg). Empty means nobody — see parseAdminAllowlist.
+  auth: {
+    adminAllowlist: parseAdminAllowlist(env.ADMIN_ALLOWLIST),
   },
   } as const
 }

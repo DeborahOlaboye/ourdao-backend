@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import type { PoolClient } from 'pg'
 import { config } from '../config.js'
 import { pool } from './index.js'
+import { parseNoTransaction } from './migration-policy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationsDir = join(here, 'migrations')
@@ -164,19 +165,39 @@ export async function migrate(): Promise<void> {
         }
 
         const sql = await readFile(migration.path, 'utf8')
-        await client.query('BEGIN')
-        try {
-          await client.query(sql)
-          await client.query(
-            'INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
-            [migration.version, migration.name]
-          )
-          await client.query('COMMIT')
-          appliedVersions.add(migration.version)
-          console.log(`[db] applied migration ${migration.name}`)
-        } catch (err) {
-          await client.query('ROLLBACK')
-          throw new Error(`migration ${migration.name} failed: ${(err as Error).message}`, { cause: err })
+        // Issue #703: migrations marked -- no-transaction are run outside
+        // BEGIN/COMMIT so statements like CREATE INDEX CONCURRENTLY can run.
+        // schema_migrations is recorded after the SQL completes. If the SQL
+        // fails mid-way, the migration is NOT recorded so it will be retried
+        // on the next boot — authors must use IF NOT EXISTS / idempotent SQL
+        // so a partial re-run is safe.
+        if (parseNoTransaction(sql)) {
+          try {
+            await client.query(sql)
+            await client.query(
+              'INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
+              [migration.version, migration.name]
+            )
+            appliedVersions.add(migration.version)
+            console.log(`[db] applied migration ${migration.name} (no-transaction)`)
+          } catch (err) {
+            throw new Error(`migration ${migration.name} failed: ${(err as Error).message}`, { cause: err })
+          }
+        } else {
+          await client.query('BEGIN')
+          try {
+            await client.query(sql)
+            await client.query(
+              'INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
+              [migration.version, migration.name]
+            )
+            await client.query('COMMIT')
+            appliedVersions.add(migration.version)
+            console.log(`[db] applied migration ${migration.name}`)
+          } catch (err) {
+            await client.query('ROLLBACK')
+            throw new Error(`migration ${migration.name} failed: ${(err as Error).message}`, { cause: err })
+          }
         }
       }
     } finally {
