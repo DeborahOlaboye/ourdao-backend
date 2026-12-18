@@ -4,9 +4,11 @@
 //  - Every key in channelMap exists in EVENT_FIELDS
 //  - channelMap has no duplicate keys
 //  - Dead entries (loan_reject, loan_disburse) have been removed
+//  - loan_appr, loan_rpy, and loan_dflt each include STREAM_CHANNELS.members (issue #698)
 import { describe, expect, it } from 'vitest'
 import { EVENT_FIELDS } from '../src/stellar/events.js'
 import { channelMap } from '../src/indexer/handlers.js'
+import { STREAM_CHANNELS } from '../src/api/stream.js'
 
 describe('channelMap regression tests (issue #481)', () => {
   it('every key in channelMap is a valid event symbol in EVENT_FIELDS', () => {
@@ -39,5 +41,32 @@ describe('channelMap regression tests (issue #481)', () => {
     for (const symbol of expectedSymbols) {
       expect(symbol in channelMap).toBe(true)
     }
+  })
+
+  // Issue #698: loan_appr, loan_rpy, and loan_dflt each mutate the members
+  // table (has_active_loan / contribution / defaults_count), so their
+  // channelMap entries must include STREAM_CHANNELS.members so a
+  // GET /api/stream?channels=members subscriber receives the signal.
+
+  it('loan_appr channelMap entry includes members, loan_proposals, and loans (issue #698)', () => {
+    const entry = channelMap['loan_appr']
+    expect(Array.isArray(entry)).toBe(true)
+    expect(entry).toContain(STREAM_CHANNELS.members)
+    expect(entry).toContain(STREAM_CHANNELS.loans)
+    expect(entry).toContain(STREAM_CHANNELS.loan_proposals)
+  })
+
+  it('loan_rpy channelMap entry includes members alongside loans (issue #698)', () => {
+    const entry = channelMap['loan_rpy']
+    expect(Array.isArray(entry)).toBe(true)
+    expect(entry).toContain(STREAM_CHANNELS.members)
+    expect(entry).toContain(STREAM_CHANNELS.loans)
+  })
+
+  it('loan_dflt channelMap entry includes members alongside loans (issue #698)', () => {
+    const entry = channelMap['loan_dflt']
+    expect(Array.isArray(entry)).toBe(true)
+    expect(entry).toContain(STREAM_CHANNELS.members)
+    expect(entry).toContain(STREAM_CHANNELS.loans)
   })
 })
