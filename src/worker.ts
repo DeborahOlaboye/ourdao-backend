@@ -1,5 +1,6 @@
 import './worker-role.js'
 import { initTelemetry, shutdownTelemetry } from './telemetry.js'
+import { config, validateTimingInvariants } from './config.js'
 import { migrate } from './db/migrate.js'
 import { pool } from './db/index.js'
 import { runIndexer, stopIndexer } from './indexer/poller.js'
@@ -14,6 +15,7 @@ async function main(): Promise<void> {
   // own recommended Node.js bootstrap ordering — a no-op when OTEL_ENABLED
   // is unset (the default), see src/telemetry.ts.
   initTelemetry()
+  validateTimingInvariants(config)
   await migrate()
 
   const maintenanceAbort = new AbortController()

@@ -1,4 +1,4 @@
-﻿import { readFileSync } from 'fs'
+import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -12,6 +12,7 @@ import {
   positiveInt,
   resolveConfig,
   str,
+  validateTimingInvariants,
 } from '../src/config.js'
 
 describe('config helpers', () => {
@@ -213,7 +214,6 @@ describe('resolveConfig', () => {
         redisUrl: undefined,
         memberCacheTtlSeconds: 30,
         historyCacheTtlSeconds: 3600,
-        historyRedisUrl: undefined,
       },
       workerDiagnostics: {
         host: '127.0.0.1',
@@ -406,5 +406,37 @@ describe('parseContractIds (issue #375)', () => {
   it('resolveConfig defaults contractIds to empty array when CONTRACT_IDS is unset', () => {
     const resolved = resolveConfig({ CONTRACT_ID: 'CA' })
     expect(resolved.stellar.contractIds).toEqual([])
+  })
+})
+
+describe('validateTimingInvariants (issue #715)', () => {
+  it('warns when HTTP_CONNECTION_TIMEOUT_MS is at or below the SSE heartbeat interval', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      validateTimingInvariants(resolveConfig({ HTTP_CONNECTION_TIMEOUT_MS: '10000' }))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP_CONNECTION_TIMEOUT_MS'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('warns when STATS_CACHE_MS is not comfortably under INDEXER_STALE_AFTER_MS', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      validateTimingInvariants(resolveConfig({ STATS_CACHE_MS: '90000', INDEXER_STALE_AFTER_MS: '120000' }))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('STATS_CACHE_MS'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('does not warn on the default configuration', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      validateTimingInvariants(resolveConfig({}))
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

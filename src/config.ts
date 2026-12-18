@@ -324,16 +324,20 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
   // no-ops (see src/cache/redis.ts): every read falls straight through to
   // Postgres, exactly as before this issue.
   cache: {
+    // Issue #716: a single `redisUrl` for every Redis-backed cache — both the
+    // member cache (src/cache/redis.ts) and the /stats/history cache
+    // (src/api/history-cache.ts) read this field. There is deliberately no
+    // separate history Redis URL: both historically read the same REDIS_URL
+    // env var, so a second field only duplicated the value and implied an
+    // independent configuration that never existed.
     redisUrl: str(env, 'REDIS_URL') || undefined,
     // 30s matches the existing `statsCacheMs` precedent above for the same
     // class of problem: a burst of polls against the same key collapses to
     // one Postgres read, and clients are never stale by more than this.
     memberCacheTtlSeconds: int(env, 'MEMBER_CACHE_TTL_SECONDS', 30),
-    // The /stats/history cache (src/api/history-cache.ts) shares the same
-    // optional Redis instance. Issue #504: its TTL was hardcoded at 3600;
+    // Issue #504: the /stats/history cache TTL was hardcoded at 3600;
     // keep that as the default but let operators tune it like the member cache.
     historyCacheTtlSeconds: positiveInt(env, 'HISTORY_CACHE_TTL_SECONDS', 3600),
-    historyRedisUrl: str(env, 'REDIS_URL') || undefined,
   },
   // Issue #503: the worker's cursor-write failures are process-local, so the
   // diagnostic is served by a tiny listener in the worker process rather than
@@ -375,6 +379,42 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
 export const config = resolveConfig(process.env)
 
 export type Config = typeof config
+
+/** Issue #715: the SSE heartbeat interval (src/api/stream.ts) as a named
+ *  constant so cross-field validation can check HTTP_CONNECTION_TIMEOUT_MS
+ *  against it instead of against a magic number. */
+export const SSE_HEARTBEAT_INTERVAL_MS = 30_000
+
+/** Issue #715: cross-field timing invariants that the per-field parsers
+ *  cannot see. Warns (never throws — existing deployments may already
+ *  violate these without visible harm) once at startup. */
+export function validateTimingInvariants(resolvedConfig: Config): void {
+  // HTTP_CONNECTION_TIMEOUT_MS is a socket inactivity timeout and must stay
+  // above the SSE heartbeat interval so an idle-but-healthy stream is never
+  // cut. `0` disables the timeout entirely, so it is exempt.
+  const connectionTimeoutMs = resolvedConfig.http.connectionTimeoutMs
+  if (connectionTimeoutMs !== 0 && connectionTimeoutMs <= SSE_HEARTBEAT_INTERVAL_MS) {
+    console.warn(
+      `[config] WARNING: HTTP_CONNECTION_TIMEOUT_MS=${connectionTimeoutMs} is at or below the ` +
+        `SSE heartbeat interval (${SSE_HEARTBEAT_INTERVAL_MS}ms) — idle /api/stream connections ` +
+        `will be cut despite being healthy. Raise it above ${SSE_HEARTBEAT_INTERVAL_MS}, or set 0 to disable.`
+    )
+  }
+  // STATS_CACHE_MS is expected to stay well under INDEXER_STALE_AFTER_MS:
+  // a cache TTL near the staleness threshold lets /api/stats serve results
+  // stale enough to look like an indexer problem. "Comfortably under" is
+  // enforced as at most half the staleness threshold (the default 5s against
+  // 120s is far below this line).
+  const statsCacheMs = resolvedConfig.http.statsCacheMs
+  const staleAfterMs = resolvedConfig.indexer.staleAfterMs
+  if (statsCacheMs > staleAfterMs / 2) {
+    console.warn(
+      `[config] WARNING: STATS_CACHE_MS=${statsCacheMs} is not comfortably under ` +
+        `INDEXER_STALE_AFTER_MS=${staleAfterMs} (expected at most ${Math.floor(staleAfterMs / 2)}) — ` +
+        `cached /api/stats results can outlive the indexer's own staleness signal.`
+    )
+  }
+}
 
 export function assertContractConfigured(resolvedConfig: Config = config): string {
   if (!resolvedConfig.stellar.contractId) {
