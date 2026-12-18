@@ -126,7 +126,12 @@
                 "loan_exp",
                 "tre_vote",
                 "committed",
-                "revealed"
+                "revealed",
+                "doc_attn",
+                "tre_prop",
+                "tre_wait",
+                "tre_exec",
+                "tre_rej"
               ]
             },
             "in": "query",

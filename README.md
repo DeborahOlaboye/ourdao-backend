@@ -119,7 +119,8 @@ All configuration is environment-driven — see [`.env.example`](./.env.example)
 | `HISTORY_CACHE_TTL_SECONDS` | TTL (seconds) for `GET /api/stats/history`'s Redis/in-process cache (default 3600; must be a positive integer, issue #504). Mirrors `MEMBER_CACHE_TTL_SECONDS`; both use `REDIS_URL`. |
 | `WORKER_DIAGNOSTICS_HOST` / `WORKER_DIAGNOSTICS_PORT` | Loopback-only listener in the **worker** process exposing per-contract cursor-write failures (defaults `127.0.0.1:4010`, issue #503). The API process cannot serve this process-local state; see [Indexer diagnostics](#indexer-diagnostics). |
 | `START_LEDGER` / `START_LOOKBACK_LEDGERS` | Where to start indexing on a cold start. Public Soroban RPC only retains ~24h of events, so an old start ledger gets clamped to the oldest the RPC still serves. |
-| `POLL_INTERVAL_MS` / `EVENTS_PAGE_LIMIT` | Indexer poll cadence and page size. |
+| `POLL_INTERVAL_MS` / `EVENTS_PAGE_LIMIT` | Indexer poll cadence and page size. Each tailed `CONTRACT_IDS` entry makes its own `getLatestLedger`/`getLedgerHash` RPC calls per tick (roughly 2–3 RPC calls per contract per tick, independent of event volume). |
+| `REORG_GRACE_WINDOW_LEDGERS` | Ledgers of RPC tip backward-drift tolerated before treating it as a reorg rather than multi-node RPC failover (default 10). |
 | `POLL_MAX_BACKOFF_MS` | Cap for exponential backoff after consecutive poll failures (default 60s). |
 | `DRAIN_MAX_PAGES` | Max pages per poll drain cycle when catching up (default 20). |
 | `DRAIN_MAX_MS` | Max wall-clock ms for a single drain cycle (default 30s). |
@@ -248,7 +249,7 @@ Base path: `/api`.
 | `GET /api/members` | Active members. |
 | `GET /api/members/:address` | Single member. |
 | `GET /api/members/:address/summary` | Member's dashboard data, including the member row, up to 100 loans, unread notification count, and their relative position to DAO totals (share percentages in basis points) in a single consistent snapshot. |
-| `GET /api/members/:address/activity` | Every event that names this address as a participant (joins, stakes, loan actions, votes), newest first (issue #26). `?before=<ledger>` cursor. Each entry is the decoded event: `id`, `symbol`, `ledger`, `timestamp`, `tx_hash`, and named `fields`. |
+| `GET /api/members/:address/activity` | Every event that names this address as a participant (joins, stakes, loan actions, votes, document attachments via `doc_attn` `caller`, treasury destinations via `tre_prop`/`tre_wait`/`tre_exec`/`tre_rej`), newest first (issue #26). `?before=<ledger>` cursor. Each entry is the decoded event: `id`, `symbol`, `ledger`, `timestamp`, `tx_hash`, and named `fields`. `?symbol=` accepts the member-activity set: `joined`, `exited`, `claimed`, `staked`, `unstaked`, `name_reg`, `loan_req`, `loan_edit`, `loan_vote`, `loan_appr`, `loan_rpy`, `loan_dflt`, `loan_exp`, `tre_vote`, `committed`, `revealed`, `doc_attn`, `tre_prop`, `tre_wait`, `tre_exec`, `tre_rej`. |
 | `GET /api/proposals/loan` | Loan proposals with vote tallies (`votes_for`/`votes_against`), a distinct `voter_count`, and an explicit `tallies_weighted: false` flag. Optional `?status=`, `?order=asc|desc` (default `desc`), `?before=<id>`, `?after=<id>` (issue #508). |
 | `GET /api/proposals/loan/:id` | Single loan proposal, with the same tallies and `tallies_weighted: false` flag as the list. A nonexistent id returns `404` (unlike the timeline routes); a non-numeric id is a `400`. |
 | `GET /api/loans` | Loans. Optional `?borrower=`, `?status=`, `?order=asc|desc` (default `desc`), `?before=<id>`, `?after=<id>` for pagination (issue #508). `status` is `active`, `repaid`, or `defaulted` — a loan is marked defaulted once it's past due plus the policy's grace period (permissionless on-chain, see `ourdao-contracts`). Each loan includes derived `interest_charge` and `repaid_amount` fields. |
@@ -283,7 +284,7 @@ Base path: `/api`.
 - `GET /api/members` — Active members list
 - `GET /api/members/:address` — Single member details
 - `GET /api/members/:address/summary` — Member dashboard (member row, loans, notifications, relative position)
-- `GET /api/members/:address/activity` — Member's cross-entity activity feed (`?symbol=` narrows it to one of the member-activity event kinds; an out-of-set symbol is a `400`; plus `?before=<ledger>` and `?limit=`)
+- `GET /api/members/:address/activity` — Member's cross-entity activity feed (`?symbol=` narrows it to one of the member-activity event kinds — `joined`, `exited`, `claimed`, `staked`, `unstaked`, `name_reg`, `loan_req`, `loan_edit`, `loan_vote`, `loan_appr`, `loan_rpy`, `loan_dflt`, `loan_exp`, `tre_vote`, `committed`, `revealed`, `doc_attn`, `tre_prop`, `tre_wait`, `tre_exec`, `tre_rej`; an out-of-set symbol is a `400`; plus `?before=<ledger>` and `?limit=`)
 
 **Loans:**
 

@@ -220,7 +220,8 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `NONCE_STORE` | `postgres` | Keep `postgres` for multi-instance API. |
 | `START_LEDGER` | `0` | **Set to the contract's deploy ledger on first boot.** See above. |
 | `START_LOOKBACK_LEDGERS` | `17280` | Used only when `START_LEDGER=0`. |
-| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). |
+| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). **Each tailed contract in `CONTRACT_IDS` makes its own `getLatestLedger`/`getLedgerHash` RPC calls per tick**, independent of event volume — budget roughly 2–3 RPC calls per contract per tick (plus one `getEvents` page per contract). A second or third `CONTRACT_IDS` entry multiplies RPC call volume linearly with contract count, not just with event volume. A per-tick shared-tip cache is not used: multi-contract tailing keeps each contract's backoff/failure state independent on purpose (issue #289), and a shared tip would couple those failure domains. Budget for ~N×(2–3) RPC calls per `POLL_INTERVAL_MS` instead. |
+| `REORG_GRACE_WINDOW_LEDGERS` | `10` | Ledgers of RPC tip backward-drift tolerated before treating it as a reorg rather than multi-node RPC failover. |
 | `EVENTS_PAGE_LIMIT` | `100` | Events fetched per RPC call. |
 | `POLL_MAX_BACKOFF_MS` | `60000` | Cap for exponential backoff after consecutive poll failures. |
 | `DRAIN_MAX_PAGES` | `20` | Max pages drained per poll cycle when catching up. |

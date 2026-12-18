@@ -525,11 +525,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // --- A member's cross-entity activity feed (issue #26) ---
   // The obvious sibling of the per-loan / per-proposal timelines: every event
   // that names this address as a participant, newest first, across joins,
-  // stakes, loans and votes. Matches the address in any position of the
-  // JSONB `data` tuple (it sits at a different offset per symbol) and
-  // restricts to MEMBER_ACTIVITY_SYMBOLS so an address that only appears as
-  // e.g. a treasury `destination` doesn't show up here. `?before=<ledger>`
-  // cursor, like the other historical feeds.
+  // stakes, loans, votes, document attachments (`doc_attn` caller) and
+  // treasury destinations (`tre_prop`/`tre_wait`/`tre_exec`/`tre_rej`).
+  // Matches the address in any position of the JSONB `data` tuple (it sits
+  // at a different offset per symbol — `caller`/`destination` included).
+  // `?before=<ledger>` cursor, like the other historical feeds.
   app.get<{ Params: { address: string } }>('/members/:address/activity', {
     schema: {
       tags: ['members'],

@@ -808,12 +808,13 @@ export async function fetchOnce(contractId: string): Promise<void> {
   
   // Issue #257: if the RPC tip moved backwards but is still ahead of what
   // we've actually folded, this is likely RPC failover to a slightly delayed
-  // node, not a genuine reorg. Allow a small grace window (10 ledgers) to
-  // tolerate multi-node RPC pool latency without false alarms.
-  const GRACE_WINDOW = 10
+  // node, not a genuine reorg. Allow a small grace window (default 10
+  // ledgers, REORG_GRACE_WINDOW_LEDGERS) to tolerate multi-node RPC pool
+  // latency without false alarms.
+  const graceWindow = config.indexer.reorgGraceWindowLedgers
   if (priorLedger > 0 && tip.sequence < priorLedger) {
     const drift = priorLedger - tip.sequence
-    if (observedTip > 0 && drift <= GRACE_WINDOW && tip.sequence >= priorLedger - GRACE_WINDOW) {
+    if (observedTip > 0 && drift <= graceWindow && tip.sequence >= priorLedger - graceWindow) {
       console.warn(
         `[indexer] RPC tip drifted backward by ${drift} ledgers (${tip.sequence} < observed ${observedTip}), ` +
         `but still within grace window — likely RPC failover, not reorg`
@@ -834,19 +835,22 @@ export async function fetchOnce(contractId: string): Promise<void> {
   // against what the RPC reports for that same sequence today.
   // Issue #259: handle null hash return when ledger has aged out of RPC
   // retention window — fall back to sequence-only verification rather than
-  // throwing, and log an informative warning.
+  // throwing, and log an informative warning only for that genuine case.
   if (priorLedger > 0 && cursor?.last_ledger_hash) {
-    const actualHash = await getLedgerHash(priorLedger)
-    if (actualHash === null) {
-      // Ledger has aged out of RPC retention window — unverifiable, not a fork
-      console.warn(
-        `[indexer] ledger ${priorLedger} hash unavailable (aged out of RPC retention window) — ` +
-        `falling back to sequence-only verification. Historical reindexing past retention window ` +
-        `cannot verify same-height forks.`
-      )
-    } else if (actualHash !== cursor.last_ledger_hash) {
+    const hashLookup = await getLedgerHash(priorLedger)
+    if (!hashLookup.ok) {
+      if (hashLookup.reason === 'retention') {
+        // Ledger has aged out of RPC retention window — unverifiable, not a fork
+        console.warn(
+          `[indexer] ledger ${priorLedger} hash unavailable (aged out of RPC retention window) — ` +
+          `falling back to sequence-only verification. Historical reindexing past retention window ` +
+          `cannot verify same-height forks.`
+        )
+      }
+      // reason === 'error': getLedgerHash already logged the underlying RPC/network failure
+    } else if (hashLookup.hash !== cursor.last_ledger_hash) {
       throw new ReorgDetectedError(
-        `ledger ${priorLedger}'s hash changed from ${cursor.last_ledger_hash} to ${actualHash} — history diverged at the same height`
+        `ledger ${priorLedger}'s hash changed from ${cursor.last_ledger_hash} to ${hashLookup.hash} — history diverged at the same height`
       )
     }
   }
@@ -935,7 +939,9 @@ export async function fetchOnce(contractId: string): Promise<void> {
       // Only re-fetch the hash when the folded ledger actually moved — the
       // hash of a ledger already folded to doesn't change (issue #127: this
       // stores the hash of `foldedLedger` itself, not the RPC tip's hash).
-      const foldedLedgerHash = foldedLedger !== lastLedger ? await getLedgerHash(foldedLedger) : lastLedgerHash
+      const hashLookup = foldedLedger !== lastLedger ? await getLedgerHash(foldedLedger) : null
+      const foldedLedgerHash =
+        hashLookup === null ? lastLedgerHash : hashLookup.ok ? hashLookup.hash : null
       await saveCursor(contractId, nextToken, foldedLedger, newObservedTip, foldedLedgerHash)
       lastLedger = foldedLedger
       lastLedgerHash = foldedLedgerHash
