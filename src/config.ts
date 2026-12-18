@@ -105,6 +105,17 @@ export function parseContractIds(raw: string | undefined): string[] {
 }
 
 /**
+ * Parse the ADMIN_ALLOWLIST env var (issue #675) into uppercase Stellar
+ * addresses. Comma-separated, trimmed, de-duplicated. Empty/unset means no
+ * address may invoke admin actions (fail closed) — operators must opt in.
+ */
+export function parseAdminAllowlist(raw: string | undefined): string[] {
+  const trimmed = (raw ?? '').trim()
+  if (trimmed === '') return []
+  return [...new Set(trimmed.split(',').map((a) => a.trim().toUpperCase()).filter(Boolean))]
+}
+
+/**
  * Parse the CORS_ORIGIN env var into a Fastify-compatible origin value.
  *
  * - `"*"` → `"*"` (opt-in to wide-open CORS, triggers a warning)
@@ -370,6 +381,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     enabled: bool(env, 'OTEL_ENABLED', false),
     exporterOtlpEndpoint: str(env, 'OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318/v1/traces'),
     serviceName: str(env, 'OTEL_SERVICE_NAME', 'ourdao-backend'),
+  },
+  // Issue #675: addresses allowed to invoke admin write actions (re-evaluate,
+  // batch-resolve, clear-reorg). Empty means nobody — see parseAdminAllowlist.
+  auth: {
+    adminAllowlist: parseAdminAllowlist(env.ADMIN_ALLOWLIST),
   },
   } as const
 }

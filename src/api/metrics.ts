@@ -116,3 +116,14 @@ export const nonceStoreSizeGauge = new Gauge({
   help: 'Current number of unexpired rows in auth_nonces',
   registers: [register],
 })
+
+/**
+ * Issue #673: count of @fastify/rate-limit 429 rejections, labeled by route
+ * path. Lets an operator see rate-limit pressure per endpoint from /metrics.
+ */
+export const rateLimitRejectionsCounter = new Counter({
+  name: 'ourdao_rate_limit_rejections_total',
+  help: 'Total number of rate-limit (429) rejections',
+  labelNames: ['route'],
+  registers: [register],
+})
