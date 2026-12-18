@@ -72,7 +72,7 @@ describe('api/history-cache', () => {
 
   it('.get() returns null when cache is empty', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: undefined } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: undefined } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -85,7 +85,7 @@ describe('api/history-cache', () => {
 
   it('.set() stores value locally with TTL and .get() retrieves it', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: undefined } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: undefined } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -113,7 +113,7 @@ describe('api/history-cache', () => {
 
   it('.set() skips empty data array (no-op)', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: undefined } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: undefined } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -129,7 +129,7 @@ describe('api/history-cache', () => {
 
   it('.invalidate() clears both local and Redis caches', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -158,7 +158,7 @@ describe('api/history-cache', () => {
 
   it('.close() gracefully quits the Redis client', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -171,7 +171,7 @@ describe('api/history-cache', () => {
 
   it('Redis errors are logged via console.warn but do not throw', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     FakeRedisClient.shouldFailConnection = true
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => { })
@@ -205,7 +205,7 @@ describe('api/history-cache', () => {
   it('no Redis instance is created when VITEST env var is set', async () => {
     process.env.VITEST = 'true'
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -236,7 +236,7 @@ describe('api/history-cache', () => {
     delete process.env.VITEST
     process.env.NODE_ENV = 'test'
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -265,7 +265,7 @@ describe('api/history-cache', () => {
 
   it('cache returns same local value if within TTL even after Redis error', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -299,7 +299,7 @@ describe('api/history-cache', () => {
 
   it('.set() writes to Redis when available and config allows', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -327,7 +327,7 @@ describe('api/history-cache', () => {
 
   it('.get() retrieves from Redis when available (JSON round-trip)', async () => {
     vi.mock('../../src/config.js', () => ({
-      config: { cache: { historyCacheTtlSeconds: 3600, historyRedisUrl: 'redis://localhost:6379' } },
+      config: { cache: { historyCacheTtlSeconds: 3600, redisUrl: 'redis://localhost:6379' } },
     }))
     const { createHistoryCache } = await import('../../src/api/history-cache.js')
     const cache = createHistoryCache()
@@ -359,7 +359,7 @@ describe('api/history-cache', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     try {
       vi.mock('../../src/config.js', () => ({
-        config: { cache: { historyCacheTtlSeconds: 5, historyRedisUrl: undefined } },
+        config: { cache: { historyCacheTtlSeconds: 5, redisUrl: undefined } },
       }))
       const { createHistoryCache } = await import('../../src/api/history-cache.js')
       const cache = createHistoryCache()
@@ -396,7 +396,7 @@ describe('api/history-cache', () => {
     process.env.NODE_ENV = 'development'
     try {
       vi.mock('../../src/config.js', () => ({
-        config: { cache: { historyCacheTtlSeconds: 7, historyRedisUrl: 'redis://localhost:6379' } },
+        config: { cache: { historyCacheTtlSeconds: 7, redisUrl: 'redis://localhost:6379' } },
       }))
       const { createHistoryCache } = await import('../../src/api/history-cache.js')
       const cache = createHistoryCache()

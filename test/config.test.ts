@@ -14,6 +14,7 @@ import {
   positiveInt,
   resolveConfig,
   str,
+  validateTimingInvariants,
 } from '../src/config.js'
 
 describe('config helpers', () => {
@@ -216,7 +217,6 @@ describe('resolveConfig', () => {
         redisUrl: undefined,
         memberCacheTtlSeconds: 30,
         historyCacheTtlSeconds: 3600,
-        historyRedisUrl: undefined,
       },
       workerDiagnostics: {
         host: '127.0.0.1',

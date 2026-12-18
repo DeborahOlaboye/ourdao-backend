@@ -226,12 +226,17 @@ CREATE TABLE IF NOT EXISTS daily_loan_stats (
 -- One row per `interest` event: the distribution history (issue #24).
 -- `event_id` is the raw events.id and is UNIQUE so a re-delivered event
 -- folds exactly once.
+-- `active_members` is NOT NULL (issue #714): EVENT_FIELDS' `interest` entry
+-- (`['interest', 'active']`, src/stellar/events.ts) names `active` as a
+-- published positional field of every real on-chain `interest` event — the
+-- same catalog that flags genuinely-unpublished fields (`loan_vote.weight`,
+-- `loan_appr.due_time`) as such — so the column is never legitimately absent.
 CREATE TABLE IF NOT EXISTS interest_distributions (
   id             BIGSERIAL PRIMARY KEY,
   event_id       TEXT NOT NULL UNIQUE,
   ledger         BIGINT NOT NULL,
   amount         NUMERIC(40,0) NOT NULL,
-  active_members INTEGER,
+  active_members INTEGER NOT NULL,
   tx_hash        TEXT,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -43,8 +43,8 @@ async function incrementDailyLoanStats(
 
 // Helpers ------------------------------------------------------------------
 //
-// `str`/`num`/`addr` below coerce a missing/malformed field into a plausible
-// default ('0', null, ''). That's the right call for a genuinely optional
+// `str`/`addr` below coerce a missing/malformed field into a plausible
+// default ('0', ''). That's the right call for a genuinely optional
 // field (weight, due_time, tx_hash) — but used on a field a derived row
 // depends on, it turns "this event didn't decode" into "silently write a
 // zero-amount row" or "UPDATE ... WHERE id = NULL", which commits and looks
@@ -54,10 +54,6 @@ async function incrementDailyLoanStats(
 // single-event — see poller.ts) rolls back rather than writing a wrong row.
 
 const str = (v: unknown): string => (v == null ? '0' : String(v))
-const num = (v: unknown): number | null => {
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
 const addr = (v: unknown): string => (typeof v === 'string' ? v : String(v ?? ''))
 
 /** Thrown by a handler when a field it needs to write a derived row failed to
@@ -534,19 +530,21 @@ const handlers: Record<string, Handler> = {
     // `f.interest` is interest *collected*: distribute_interest divides it by
     // active members and the indivisible remainder stays in the treasury, so
     // this is slightly more than what members were credited. `f.active` is the
-    // active-member count at this distribution — genuinely optional (a nullable
-    // column, no row depends on it), kept so per-member share is derivable
-    // historically when present.
+    // active-member count at this distribution — required (issue #714):
+    // EVENT_FIELDS publishes `active` on every `interest` event and
+    // interest_distributions.active_members is NOT NULL, so an event without
+    // a numeric `active` is a decode defect and is rejected (quarantined)
+    // rather than folded with a missing count.
     //
     // Idempotent on the raw event id: a re-delivered `interest` event does not
     // double-count (ON CONFLICT DO NOTHING + the rowCount guard).
-    const f = ev.fields
     const amount = requireAmount(ev, 'interest')
+    const active = requireId(ev, 'active')
     const inserted = await client.query(
       `INSERT INTO interest_distributions (event_id, ledger, amount, active_members, tx_hash)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (event_id) DO NOTHING`,
-      [ev.id, ev.ledger, amount, num(f.active), ev.txHash]
+      [ev.id, ev.ledger, amount, active, ev.txHash]
     )
     // Issue #269: acquire row-level lock on dao_totals before updating to prevent
     // concurrent transactions from creating race conditions.
