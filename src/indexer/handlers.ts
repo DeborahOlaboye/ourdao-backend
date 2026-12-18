@@ -270,10 +270,13 @@ const handlers: Record<string, Handler> = {
     const proposalId = requireId(ev, 'proposal_id')
     const newAmount = requireAmount(ev, 'new_amount')
     const totalRepayment = requireAmount(ev, 'total_repayment')
+    // Guard on `pending` so a redelivered or out-of-order `loan_edit` cannot
+    // rewrite amount/total_repayment on an already-resolved proposal (matches
+    // loan_wait/loan_rej/loan_exp).
     await client.query(
       `UPDATE loan_proposals
          SET amount = $2, total_repayment = $3, updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1 AND status = 'pending'`,
       [proposalId, newAmount, totalRepayment]
     )
   },
@@ -777,6 +780,7 @@ export async function applyEvent(
   // whatever fraction of events those are from that picture.
   await getTracer().startActiveSpan('indexer.apply_event', async (span) => {
     span.setAttribute('event.symbol', ev.symbol)
+    span.setAttribute('event.contract_id', ev.contractId)
     if (typeof ev.ledger === 'number') span.setAttribute('event.ledger', ev.ledger)
     span.setAttribute('event.has_handler', handler !== undefined)
     const startedAt = performance.now()

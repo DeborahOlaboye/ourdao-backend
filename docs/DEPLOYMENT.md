@@ -93,6 +93,8 @@ The Soroban RPC retains approximately **24 hours** of raw event history. On a co
 
 **`START_LEDGER`** — the ledger sequence number of the OurDAO contract's deployment transaction. Set this to the ledger the contract was deployed at, not `0`.
 
+**`START_LEDGER`, `START_LOOKBACK_LEDGERS`, and `INDEXER_QUARANTINE_AFTER_FAILURES` are process-global across every contract in `CONTRACT_IDS`.** The cold-start ledger choice (and lookback / quarantine thresholds) applies identically to every newly-added contract; there is no per-contract quarantine threshold. Use `CONTRACT_START_LEDGERS` (`CONTRACT_ID=ledger` pairs) to override `START_LEDGER` per contract on cold start.
+
 Getting it right:
 - Find the contract's deployment transaction in a Stellar explorer (e.g. [Stellar Expert](https://stellar.expert) or [Stellarchain.io](https://stellarchain.io)) and note its ledger sequence number.
 - Set `START_LEDGER=<that number>` before the first boot.
@@ -227,7 +229,7 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `DRAIN_MAX_PAGES` | `20` | Max pages drained per poll cycle when catching up. |
 | `DRAIN_MAX_MS` | `30000` | Max wall-clock ms for one drain cycle. |
 | `INDEXER_STALE_AFTER_MS` | `120000` | Cursor idle time before `/ready` reports `503`. |
-| `INDEXER_QUARANTINE_AFTER_FAILURES` | `3` | Consecutive failures before an event is quarantined instead of retried. |
+| `INDEXER_QUARANTINE_AFTER_FAILURES` | `3` | Consecutive failures before an event is quarantined instead of retried. Process-global across `CONTRACT_IDS`. |
 | `INDEXER_RESET_ON_CONTRACT_CHANGE` | `false` | Set to `true` for one boot when repointing at a new contract. **Unset after.** |
 | `RATE_LIMIT_MAX` | `100` | Requests per window per IP. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window (ms). |

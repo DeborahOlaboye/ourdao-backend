@@ -125,7 +125,7 @@ All configuration is environment-driven — see [`.env.example`](./.env.example)
 | `DRAIN_MAX_PAGES` | Max pages per poll drain cycle when catching up (default 20). |
 | `DRAIN_MAX_MS` | Max wall-clock ms for a single drain cycle (default 30s). |
 | `INDEXER_STALE_AFTER_MS` | How long (ms) the cursor can be idle before `/ready` reports stale (default 120s). |
-| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). See [Quarantine](#quarantine). |
+| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). **Process-global across `CONTRACT_IDS`.** See [Quarantine](#quarantine). |
 | `INDEXER_RESET_ON_CONTRACT_CHANGE` | `true` for one boot to wipe the cursor + derived tables when `CONTRACT_ID` changes (redeploy). Default `false` — a mismatch refuses to start. See [Redeploying the contract](#redeploying-the-contract). |
 | `CORS_ORIGIN` | Comma-separated allowed origins for the API (the frontend's URL). Defaults to `http://localhost:3000`. Set to `*` to allow all origins (a warning is logged at startup). |
 | `RATE_LIMIT_MAX` | Global rate limit: max requests per window per IP (default 100). |
@@ -540,7 +540,7 @@ npm run lint
 npm run typecheck
 ```
 
-874 tests across 122 files, covering:
+877 tests across 122 files, covering:
 
 - Event decode logic (`decodeEvent`, `toJsonSafe`) in isolation.
 - Every indexer handler (membership, loan lifecycle including defaults, treasury, staking, registry, commit-reveal privacy, document attachments) against a real Postgres instance — not mocked.

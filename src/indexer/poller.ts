@@ -1,6 +1,6 @@
 import type { rpc } from '@stellar/stellar-sdk'
 import type { PoolClient } from 'pg'
-import { config, assertContractsConfigured } from '../config.js'
+import { config, assertContractsConfigured, resolveConfiguredStartLedger } from '../config.js'
 import { pool, query, queryOne, withTransaction, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
 import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, withRpcSpan } from '../stellar/rpc.js'
 import { decodeEvent, type DecodedEvent } from '../stellar/events.js'
@@ -861,7 +861,7 @@ export async function fetchOnce(contractId: string): Promise<void> {
   }
   const request: Parameters<typeof server.getEvents>[0] = cursor?.paging_token
     ? { ...base, cursor: cursor.paging_token }
-    : { ...base, startLedger: await resolveStartLedger() }
+    : { ...base, startLedger: await resolveStartLedger(contractId) }
 
   let currentRequest = request
   let totalPages = 0

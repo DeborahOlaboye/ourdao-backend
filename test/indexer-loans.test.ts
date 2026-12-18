@@ -45,6 +45,29 @@ describe('indexer handlers: loans', () => {
     expect(rows[0]?.total_repayment).toBe('2200')
   })
 
+  it('loan_edit is a no-op on a proposal that is no longer pending', async () => {
+    await applyEvent(
+      client,
+      decodedEvent('loan_req', { id: 20, borrower: 'GBORROWER', amount: '1000', total_repayment: '1100' })
+    )
+    await applyEvent(client, decodedEvent('loan_vote', { proposal_id: 20, voter: 'GV1', support: true }))
+    await applyEvent(client, decodedEvent('loan_vote', { proposal_id: 20, voter: 'GV2', support: true }))
+    await applyEvent(client, decodedEvent('loan_vote', { proposal_id: 20, voter: 'GV3', support: true }))
+    await applyEvent(
+      client,
+      decodedEvent('loan_req', { id: 20, borrower: 'GBORROWER', amount: '1000', total_repayment: '1100' })
+    )
+    await applyEvent(client, decodedEvent('loan_appr', { id: 20, borrower: 'GBORROWER', amount: '1000' }))
+    await applyEvent(
+      client,
+      decodedEvent('loan_edit', { proposal_id: 20, borrower: 'GBORROWER', new_amount: '9999', total_repayment: '9999' })
+    )
+    const rows = await query<LoanProposalRow>('SELECT * FROM loan_proposals WHERE id = 20')
+    expect(rows[0]?.status).toBe('approved')
+    expect(rows[0]?.amount).toBe('1000')
+    expect(rows[0]?.total_repayment).toBe('1100')
+  })
+
   it('loan_vote tallies for- and against-votes on the right proposal, with an unweighted event counting as weight 1', async () => {
     await applyEvent(
       client,
