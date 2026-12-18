@@ -105,6 +105,17 @@ export function parseContractIds(raw: string | undefined): string[] {
 }
 
 /**
+ * Parse the ADMIN_ALLOWLIST env var (issue #675) into uppercase Stellar
+ * addresses. Comma-separated, trimmed, de-duplicated. Empty/unset means no
+ * address may invoke admin actions (fail closed) — operators must opt in.
+ */
+export function parseAdminAllowlist(raw: string | undefined): string[] {
+  const trimmed = (raw ?? '').trim()
+  if (trimmed === '') return []
+  return [...new Set(trimmed.split(',').map((a) => a.trim().toUpperCase()).filter(Boolean))]
+}
+
+/**
  * Parse the CORS_ORIGIN env var into a Fastify-compatible origin value.
  *
  * - `"*"` → `"*"` (opt-in to wide-open CORS, triggers a warning)
@@ -293,6 +304,12 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
   },
   indexer: {
     startLedger: int(env, 'START_LEDGER', 0),
+    // Issue #692: per-contract START_LEDGER overrides. These three settings
+    // (startLedger, startLookbackLedgers, quarantineAfterFailures) are
+    // process-global across all tailed CONTRACT_IDS except for this map,
+    // which lets a newly-added contract cold-start from its own deploy ledger
+    // without changing an already-running contract's cursor.
+    contractStartLedgers: parseContractStartLedgers(env.CONTRACT_START_LEDGERS),
     startLookbackLedgers: int(env, 'START_LOOKBACK_LEDGERS', 17280),
     pollIntervalMs: int(env, 'POLL_INTERVAL_MS', 5000),
     pageLimit: positiveInt(env, 'EVENTS_PAGE_LIMIT', 100),
@@ -309,6 +326,9 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // than transient and quarantines the offending event(s) instead of
     // retrying forever (issue #43).
     quarantineAfterFailures: positiveInt(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
+    // How many ledgers of RPC tip backward-drift to tolerate before treating
+    // it as a genuine reorg rather than multi-node RPC failover (issue #257).
+    reorgGraceWindowLedgers: int(env, 'REORG_GRACE_WINDOW_LEDGERS', 10),
     // When CONTRACT_ID no longer matches the contract the saved cursor was
     // last advanced for (a redeploy — the contract has no upgrade path), the
     // indexer refuses to start so two deployments' state can't merge (issue
@@ -367,6 +387,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     enabled: bool(env, 'OTEL_ENABLED', false),
     exporterOtlpEndpoint: str(env, 'OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318/v1/traces'),
     serviceName: str(env, 'OTEL_SERVICE_NAME', 'ourdao-backend'),
+  },
+  // Issue #675: addresses allowed to invoke admin write actions (re-evaluate,
+  // batch-resolve, clear-reorg). Empty means nobody — see parseAdminAllowlist.
+  auth: {
+    adminAllowlist: parseAdminAllowlist(env.ADMIN_ALLOWLIST),
   },
   } as const
 }

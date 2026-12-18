@@ -1,4 +1,4 @@
-﻿import { readFileSync } from 'fs'
+import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -8,6 +8,8 @@ import {
   nonceStore,
   nonNegativeInt,
   parseContractIds,
+  parseContractStartLedgers,
+  resolveConfiguredStartLedger,
   parseStellarRpcHeaders,
   positiveInt,
   resolveConfig,
@@ -199,6 +201,7 @@ describe('resolveConfig', () => {
       },
       indexer: {
         startLedger: 0,
+        contractStartLedgers: {},
         startLookbackLedgers: 17280,
         pollIntervalMs: 5000,
         pageLimit: 100,
@@ -406,5 +409,25 @@ describe('parseContractIds (issue #375)', () => {
   it('resolveConfig defaults contractIds to empty array when CONTRACT_IDS is unset', () => {
     const resolved = resolveConfig({ CONTRACT_ID: 'CA' })
     expect(resolved.stellar.contractIds).toEqual([])
+  })
+})
+
+describe('parseContractStartLedgers / resolveConfiguredStartLedger (issue #692)', () => {
+  it('parses CONTRACT_ID=ledger pairs and skips malformed entries', () => {
+    expect(parseContractStartLedgers(undefined)).toEqual({})
+    expect(parseContractStartLedgers('CABC=12345,CDEF=67890')).toEqual({ CABC: 12345, CDEF: 67890 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(parseContractStartLedgers('CABC=12345,junk,CDEF=abc')).toEqual({ CABC: 12345 })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('resolves a start ledger for one contract via the override while another falls back to the global default', () => {
+    const overrides = parseContractStartLedgers('CNEW=5000')
+    expect(resolveConfiguredStartLedger('CNEW', overrides, 0)).toBe(5000)
+    expect(resolveConfiguredStartLedger('COLD', overrides, 0)).toBe(0)
+    expect(resolveConfiguredStartLedger('CNEW', overrides, 99)).toBe(5000)
   })
 })

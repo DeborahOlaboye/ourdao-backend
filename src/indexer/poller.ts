@@ -1,6 +1,6 @@
 import type { rpc } from '@stellar/stellar-sdk'
 import type { PoolClient } from 'pg'
-import { config, assertContractsConfigured } from '../config.js'
+import { config, assertContractsConfigured, resolveConfiguredStartLedger } from '../config.js'
 import { pool, query, queryOne, withTransaction, acquireWorkerLeaderLock, type WorkerLeaderLock } from '../db/index.js'
 import { server, getLatestLedger, getLatestLedgerInfo, getLedgerHash, withRpcSpan } from '../stellar/rpc.js'
 import { decodeEvent, type DecodedEvent } from '../stellar/events.js'
@@ -267,7 +267,15 @@ async function touchCursor(contractId: string): Promise<void> {
  *  ledgers (within startLookbackLedgers of genesis) can never produce an
  *  invalid sequence for RPC queries. */
 async function resolveStartLedger(): Promise<number> {
-  if (config.indexer.startLedger > 0) return Math.max(1, config.indexer.startLedger)
+  if (config.indexer.startLedger > 0) {
+    const latest = await getLatestLedger()
+    if (config.indexer.startLedger > latest) {
+      throw new Error(
+        `START_LEDGER ${config.indexer.startLedger} is ahead of the chain tip ${latest} — refuse to start past the current ledger`
+      )
+    }
+    return Math.max(1, config.indexer.startLedger)
+  }
   const latest = await getLatestLedger()
   return Math.max(1, latest - config.indexer.startLookbackLedgers)
 }
@@ -373,8 +381,19 @@ async function ingestPage(events: rpc.Api.EventResponse[], lastLedger: number): 
     lockAcquired = true
 
     await client.query('BEGIN')
+    let prevLedgerInPage = 0
     for (const raw of events) {
       const ev = decodeEvent(raw)
+      // Intra-page ordering (defense-in-depth): getEvents is documented to
+      // return ascending ledger order, but a reordered page would silently
+      // mis-advance the cursor. Distinct from ReorgDetectedError — this is a
+      // malformed response, not evidence of a chain reorg.
+      if (typeof ev.ledger === 'number' && prevLedgerInPage > 0 && ev.ledger < prevLedgerInPage) {
+        throw new Error(
+          `out-of-order event ${ev.id}: ledger ${ev.ledger} is below the previous event in this page at ledger ${prevLedgerInPage}`
+        )
+      }
+      if (typeof ev.ledger === 'number') prevLedgerInPage = ev.ledger
       // Continuity check (issue #23): getEvents returns events in ascending
       // ledger order and we resume from a paging token, so a fetched event
       // from *below* the ledger we already folded past means history diverged
@@ -789,12 +808,13 @@ export async function fetchOnce(contractId: string): Promise<void> {
   
   // Issue #257: if the RPC tip moved backwards but is still ahead of what
   // we've actually folded, this is likely RPC failover to a slightly delayed
-  // node, not a genuine reorg. Allow a small grace window (10 ledgers) to
-  // tolerate multi-node RPC pool latency without false alarms.
-  const GRACE_WINDOW = 10
+  // node, not a genuine reorg. Allow a small grace window (default 10
+  // ledgers, REORG_GRACE_WINDOW_LEDGERS) to tolerate multi-node RPC pool
+  // latency without false alarms.
+  const graceWindow = config.indexer.reorgGraceWindowLedgers
   if (priorLedger > 0 && tip.sequence < priorLedger) {
     const drift = priorLedger - tip.sequence
-    if (observedTip > 0 && drift <= GRACE_WINDOW && tip.sequence >= priorLedger - GRACE_WINDOW) {
+    if (observedTip > 0 && drift <= graceWindow && tip.sequence >= priorLedger - graceWindow) {
       console.warn(
         `[indexer] RPC tip drifted backward by ${drift} ledgers (${tip.sequence} < observed ${observedTip}), ` +
         `but still within grace window — likely RPC failover, not reorg`
@@ -815,19 +835,22 @@ export async function fetchOnce(contractId: string): Promise<void> {
   // against what the RPC reports for that same sequence today.
   // Issue #259: handle null hash return when ledger has aged out of RPC
   // retention window — fall back to sequence-only verification rather than
-  // throwing, and log an informative warning.
+  // throwing, and log an informative warning only for that genuine case.
   if (priorLedger > 0 && cursor?.last_ledger_hash) {
-    const actualHash = await getLedgerHash(priorLedger)
-    if (actualHash === null) {
-      // Ledger has aged out of RPC retention window — unverifiable, not a fork
-      console.warn(
-        `[indexer] ledger ${priorLedger} hash unavailable (aged out of RPC retention window) — ` +
-        `falling back to sequence-only verification. Historical reindexing past retention window ` +
-        `cannot verify same-height forks.`
-      )
-    } else if (actualHash !== cursor.last_ledger_hash) {
+    const hashLookup = await getLedgerHash(priorLedger)
+    if (!hashLookup.ok) {
+      if (hashLookup.reason === 'retention') {
+        // Ledger has aged out of RPC retention window — unverifiable, not a fork
+        console.warn(
+          `[indexer] ledger ${priorLedger} hash unavailable (aged out of RPC retention window) — ` +
+          `falling back to sequence-only verification. Historical reindexing past retention window ` +
+          `cannot verify same-height forks.`
+        )
+      }
+      // reason === 'error': getLedgerHash already logged the underlying RPC/network failure
+    } else if (hashLookup.hash !== cursor.last_ledger_hash) {
       throw new ReorgDetectedError(
-        `ledger ${priorLedger}'s hash changed from ${cursor.last_ledger_hash} to ${actualHash} — history diverged at the same height`
+        `ledger ${priorLedger}'s hash changed from ${cursor.last_ledger_hash} to ${hashLookup.hash} — history diverged at the same height`
       )
     }
   }
@@ -838,7 +861,7 @@ export async function fetchOnce(contractId: string): Promise<void> {
   }
   const request: Parameters<typeof server.getEvents>[0] = cursor?.paging_token
     ? { ...base, cursor: cursor.paging_token }
-    : { ...base, startLedger: await resolveStartLedger() }
+    : { ...base, startLedger: await resolveStartLedger(contractId) }
 
   let currentRequest = request
   let totalPages = 0
@@ -902,7 +925,13 @@ export async function fetchOnce(contractId: string): Promise<void> {
     // here — that conflated "folded to" with "chain is at", and a single
     // empty page during catch-up could jump this past ledgers a later, real
     // page would legitimately arrive at, tripping a false ReorgDetectedError.
-    const foldedLedger = last?.ledger ?? lastLedger
+    // Max of the page (not the last array element) so a reordered page can't
+    // record a lower cursor than what was truly folded.
+    const pageMaxLedger = events.reduce(
+      (max, e) => (typeof e.ledger === 'number' && e.ledger > max ? e.ledger : max),
+      0
+    )
+    const foldedLedger = pageMaxLedger > 0 ? pageMaxLedger : lastLedger
     // RPC-observed chain tip, tracked separately — freshness reporting only,
     // never fed into the continuity check above or in ingestPage.
     const newObservedTip = res.latestLedger ?? observedTipLedger
@@ -910,7 +939,9 @@ export async function fetchOnce(contractId: string): Promise<void> {
       // Only re-fetch the hash when the folded ledger actually moved — the
       // hash of a ledger already folded to doesn't change (issue #127: this
       // stores the hash of `foldedLedger` itself, not the RPC tip's hash).
-      const foldedLedgerHash = foldedLedger !== lastLedger ? await getLedgerHash(foldedLedger) : lastLedgerHash
+      const hashLookup = foldedLedger !== lastLedger ? await getLedgerHash(foldedLedger) : null
+      const foldedLedgerHash =
+        hashLookup === null ? lastLedgerHash : hashLookup.ok ? hashLookup.hash : null
       await saveCursor(contractId, nextToken, foldedLedger, newObservedTip, foldedLedgerHash)
       lastLedger = foldedLedger
       lastLedgerHash = foldedLedgerHash

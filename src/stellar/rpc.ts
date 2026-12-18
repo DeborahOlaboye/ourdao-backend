@@ -92,22 +92,31 @@ export async function getLatestLedgerInfo(): Promise<{ sequence: number; hash: s
 
 /**
  * Issues #127/#128: the ledger hash at `sequence`, for poller.ts's
- * hash-based reorg check — or `null` if it can't be determined. Never
- * rejects: `server.getLedgers` throws once `sequence` has aged out of its
- * retention window, and that must be treated the same as any other
- * "unverifiable" result, not bubbled up and left to wedge the caller's own
- * retry loop on an old, already-folded ledger.
+ * hash-based reorg check. Never rejects. Distinguishes a genuine
+ * "ledger not found in the response" (retention expiry) from a thrown
+ * RPC/network error — the latter is logged before being reported as
+ * unverifiable, so a silently broken endpoint isn't mistaken for an
+ * aged-out ledger.
  */
-export async function getLedgerHash(sequence: number): Promise<string | null> {
+export type LedgerHashLookup =
+  | { ok: true; hash: string }
+  | { ok: false; reason: 'retention' }
+  | { ok: false; reason: 'error'; message: string }
+
+export async function getLedgerHash(sequence: number): Promise<LedgerHashLookup> {
   try {
     const res = await withRateLimitRetry('getLedgerHash', () =>
       server.getLedgers({ startLedger: sequence, pagination: { limit: 1 } })
     )
     const ledger = res.ledgers?.[0]
-    if (!ledger || ledger.sequence !== sequence) return null
-    return ledger.hash
-  } catch {
-    return null
+    if (!ledger || ledger.sequence !== sequence) return { ok: false, reason: 'retention' }
+    return { ok: true, hash: ledger.hash }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error(
+      `[rpc] getLedgerHash(${sequence}) failed (not a retention expiry): ${message}`
+    )
+    return { ok: false, reason: 'error', message }
   }
 }
 

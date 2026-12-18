@@ -127,9 +127,9 @@ export const TREASURY_TIMELINE_SYMBOLS = [
  *  their data tuple (issue #26). The address position differs per symbol —
  *  `data[0]` for `joined`/`staked`/…, `data[1]` for `loan_req`/`loan_vote`/…
  *  — so `GET /api/members/:address/activity` matches with JSONB containment
- *  (`data @> '"G…"'`) rather than a fixed offset, and restricts to this set
- *  so an address that only appears as e.g. a treasury `destination` doesn't
- *  register as member activity. */
+ *  (`data @> '"G…"'`) rather than a fixed offset. Includes `doc_attn`'s
+ *  `caller` and the treasury `destination` symbols so a member who attached
+ *  a document or is the payee of a treasury proposal sees that activity. */
 export const MEMBER_ACTIVITY_SYMBOLS = [
   'joined',
   'exited',
@@ -147,6 +147,11 @@ export const MEMBER_ACTIVITY_SYMBOLS = [
   'tre_vote',
   'committed',
   'revealed',
+  'doc_attn',
+  'tre_prop',
+  'tre_wait',
+  'tre_exec',
+  'tre_rej',
 ] as const
 
 /** Event symbols that represent governance/admin actions rather than DAO

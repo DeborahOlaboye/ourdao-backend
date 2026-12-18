@@ -58,6 +58,7 @@ describe('indexer.apply_event span (issue #288)', () => {
     expect(spans).toHaveLength(1)
     const span = spans[0]!
     expect(span.attributes['event.symbol']).toBe('joined')
+    expect(span.attributes['event.contract_id']).toBe('CTESTCONTRACT')
     expect(span.attributes['event.ledger']).toBe(ev.ledger)
     expect(span.attributes['event.has_handler']).toBe(true)
     expect(typeof span.attributes['event.handler_duration_ms']).toBe('number')
