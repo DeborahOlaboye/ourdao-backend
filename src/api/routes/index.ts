@@ -1191,7 +1191,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   })
 
   // --- Mark a single notification as read ---
-  app.patch<{ Params: { id: string } }>('/notifications/:id/read', async (req, reply) => {
+  app.patch<{ Params: { id: string } }>('/notifications/:id/read', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     // First authenticate the request
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
@@ -1226,7 +1230,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   })
 
   // --- Mark all of an address's notifications as read ---
-  app.patch('/notifications/read-all', async (req, reply) => {
+  app.patch('/notifications/read-all', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const q = req.query as Record<string, unknown>
     if (typeof q.address !== 'string' || !q.address) {
       return reply.code(400).send({ error: 'invalid Stellar address' })
@@ -1681,7 +1689,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // replay-failed` (issue #170) — this route is the HTTP door onto it.
   //
   // Issue #291: requires authentication to write to admin_audit_log.
-  app.post<{ Params: { id: string } }>('/admin/failed-events/:id/re-evaluate', async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/failed-events/:id/re-evaluate', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
@@ -1713,7 +1725,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // the rest.
   // Issue #291: requires authentication to write to admin_audit_log.
   const MAX_BATCH_RESOLVE_IDS = 500
-  app.post('/admin/failed-events/batch-resolve', async (req, reply) => {
+  app.post('/admin/failed-events/batch-resolve', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)
     if (!auth.authenticated) {
       return reply.code(auth.status).send({ error: auth.error || 'Authentication required' })
@@ -1785,7 +1801,11 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
   // Pagination follows the same `?before=<id>` cursor pattern as every other
   // list endpoint in this file. `?admin=<G…>` filters to a single operator's
   // actions; `?action=<label>` filters to a single action type.
-  app.get('/admin/audit-log', async (req, reply) => {
+  app.get('/admin/audit-log', {
+    schema: {
+      security: [{ stellarSignature: [] }],
+    },
+  }, async (req, reply) => {
     // Require authentication — this endpoint surfaces IP addresses and admin
     // identities that are not appropriate for unauthenticated callers.
     const auth = await authenticateRequest(req.headers, nonceStore, undefined, req.log, authFailureTracker)

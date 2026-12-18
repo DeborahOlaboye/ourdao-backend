@@ -6,7 +6,15 @@
     "version": "0.2.0"
   },
   "components": {
-    "schemas": {}
+    "schemas": {},
+    "securitySchemes": {
+      "stellarSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Signed request authentication. Send `Authorization: StellarSignature <address>:<signature>:<nonce>`, where `<address>` is a Stellar `G…` (ed25519) or `M…` (muxed) address, `<signature>` is base64 of the ed25519 signature over `\"<nonce>:<address>\"`, and `<nonce>` is an unexpired value from `GET /api/auth/challenge`. `C…` contract addresses are not supported."
+      }
+    }
   },
   "paths": {
     "/api/stream": {
@@ -766,6 +774,11 @@
     },
     "/api/notifications/{id}/read": {
       "patch": {
+        "security": [
+          {
+            "stellarSignature": []
+          }
+        ],
         "parameters": [
           {
             "schema": {
@@ -785,6 +798,11 @@
     },
     "/api/notifications/read-all": {
       "patch": {
+        "security": [
+          {
+            "stellarSignature": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response"
@@ -1141,6 +1159,11 @@
     },
     "/api/admin/failed-events/{id}/re-evaluate": {
       "post": {
+        "security": [
+          {
+            "stellarSignature": []
+          }
+        ],
         "parameters": [
           {
             "schema": {
@@ -1160,6 +1183,11 @@
     },
     "/api/admin/failed-events/batch-resolve": {
       "post": {
+        "security": [
+          {
+            "stellarSignature": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response"
@@ -1183,6 +1211,11 @@
     },
     "/api/admin/audit-log": {
       "get": {
+        "security": [
+          {
+            "stellarSignature": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response"

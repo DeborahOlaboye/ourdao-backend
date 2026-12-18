@@ -118,6 +118,13 @@ export function requireBool(ev: DecodedEvent, field: string): boolean {
   return v
 }
 
+/** Like requireBool, but a genuinely-absent value falls back instead of throwing. */
+export function optionalBool(ev: DecodedEvent, field: string, fallback = false): boolean {
+  const v = ev.fields[field]
+  if (v === undefined || v === null) return fallback
+  return requireBool(ev, field)
+}
+
 // ourdao-contracts' ProposalKind (contracts/dao/src/storage.rs) is a
 // fieldless enum — `Loan` or `Treasury`, no associated data. soroban-sdk's
 // #[contracttype] derive encodes that as a Symbol carrying the variant name;
@@ -546,7 +553,6 @@ const handlers: Record<string, Handler> = {
   },
 
   async tre_prop(client, ev) {
-    const f = ev.fields
     const id = requireId(ev, 'id')
     const amount = requireAmount(ev, 'amount')
     const destination = requireAddr(ev, 'destination')
@@ -556,7 +562,7 @@ const handlers: Record<string, Handler> = {
        ON CONFLICT (id) DO UPDATE
          SET amount = EXCLUDED.amount, destination = EXCLUDED.destination,
              private = EXCLUDED.private, updated_at = now()`,
-      [id, amount, destination, f.private === true, ev.ledger]
+      [id, amount, destination, optionalBool(ev, 'private', false), ev.ledger]
     )
   },
 
