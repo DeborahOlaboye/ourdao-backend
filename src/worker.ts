@@ -59,13 +59,27 @@ async function main(): Promise<void> {
 
     if (diagnostics) await diagnostics.close()
 
-    // Issue #261: The maintenance loop only checks its abort signal between runs (or
-    // right after connecting), so it isn't raced here the way the indexer
-    // is above — a maintenance run in flight when shutdown starts is a plain
-    // VACUUM/DELETE using its own dedicated connection, entirely independent
-    // of `pool`, and finishes (or fails) on its own without blocking this.
-    // Wait for it to complete before closing the pool.
-    await maintenance.stopped
+    // Issue #261: The maintenance loop only checks its abort signal between runs
+    // (or right after connecting), so a maintenance run already in flight when
+    // shutdown starts keeps going — a plain VACUUM/DELETE on its own dedicated
+    // connection, independent of `pool`. Still race the wait against the same
+    // shutdown budget so a blocked or slow VACUUM can't hang shutdown forever
+    // (same bound as the indexer loop above).
+    let maintenanceTimedOut = false
+    const maintenanceTimeout = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        maintenanceTimedOut = true
+        resolve()
+      }, SHUTDOWN_TIMEOUT_MS)
+    })
+    await Promise.race([maintenance.stopped, maintenanceTimeout])
+
+    if (maintenanceTimedOut) {
+      console.error(
+        `[maintenance] shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms waiting for in-flight ` +
+          `maintenance — closing the pool anyway; the VACUUM may still have been running`
+      )
+    }
 
     console.log('[indexer] closing database pool')
     await closeRedis()
