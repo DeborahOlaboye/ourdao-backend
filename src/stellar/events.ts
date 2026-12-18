@@ -161,6 +161,27 @@ export const ADMIN_EVENT_SYMBOLS = [
   'unpaused',
 ] as const
 
+/** Event symbols that are deliberately absent from all four categorization
+ *  lists above (issue #697). Every one has a reason it doesn't belong to a
+ *  timeline, the member activity feed, or the admin log; when adding a new
+ *  symbol to EVENT_FIELDS, either add it to one of the four lists or — only
+ *  if it genuinely fits nowhere — add it here with the same kind of
+ *  explanation, so test/event-symbol-categorization.test.ts keeps asserting
+ *  the whole catalog is accounted for. */
+export const UNCATEGORIZED_EVENT_SYMBOLS = [
+  // `interest` carries no entity id and no member/admin address — it names
+  // the pool-wide interest rate change itself. Its handler folds it into the
+  // interest_distributions derived table (read by /api/stats/history's
+  // interest series), which none of the four categorization lists models.
+  'interest',
+  // `doc_attn` names a proposal's document attachment (kind, proposal id,
+  // caller) rather than a lifecycle step, member action, or admin action —
+  // its handler folds it into the documents derived table read by
+  // /api/documents, and the attachment is not itself part of either
+  // proposal's timeline.
+  'doc_attn',
+] as const
+
 export type EventSymbol = keyof typeof EVENT_FIELDS
 
 /** A raw contract event decoded into JSON-safe primitives. */
