@@ -267,7 +267,15 @@ async function touchCursor(contractId: string): Promise<void> {
  *  ledgers (within startLookbackLedgers of genesis) can never produce an
  *  invalid sequence for RPC queries. */
 async function resolveStartLedger(): Promise<number> {
-  if (config.indexer.startLedger > 0) return Math.max(1, config.indexer.startLedger)
+  if (config.indexer.startLedger > 0) {
+    const latest = await getLatestLedger()
+    if (config.indexer.startLedger > latest) {
+      throw new Error(
+        `START_LEDGER ${config.indexer.startLedger} is ahead of the chain tip ${latest} — refuse to start past the current ledger`
+      )
+    }
+    return Math.max(1, config.indexer.startLedger)
+  }
   const latest = await getLatestLedger()
   return Math.max(1, latest - config.indexer.startLookbackLedgers)
 }
@@ -373,8 +381,19 @@ async function ingestPage(events: rpc.Api.EventResponse[], lastLedger: number): 
     lockAcquired = true
 
     await client.query('BEGIN')
+    let prevLedgerInPage = 0
     for (const raw of events) {
       const ev = decodeEvent(raw)
+      // Intra-page ordering (defense-in-depth): getEvents is documented to
+      // return ascending ledger order, but a reordered page would silently
+      // mis-advance the cursor. Distinct from ReorgDetectedError — this is a
+      // malformed response, not evidence of a chain reorg.
+      if (typeof ev.ledger === 'number' && prevLedgerInPage > 0 && ev.ledger < prevLedgerInPage) {
+        throw new Error(
+          `out-of-order event ${ev.id}: ledger ${ev.ledger} is below the previous event in this page at ledger ${prevLedgerInPage}`
+        )
+      }
+      if (typeof ev.ledger === 'number') prevLedgerInPage = ev.ledger
       // Continuity check (issue #23): getEvents returns events in ascending
       // ledger order and we resume from a paging token, so a fetched event
       // from *below* the ledger we already folded past means history diverged
@@ -902,7 +921,13 @@ export async function fetchOnce(contractId: string): Promise<void> {
     // here — that conflated "folded to" with "chain is at", and a single
     // empty page during catch-up could jump this past ledgers a later, real
     // page would legitimately arrive at, tripping a false ReorgDetectedError.
-    const foldedLedger = last?.ledger ?? lastLedger
+    // Max of the page (not the last array element) so a reordered page can't
+    // record a lower cursor than what was truly folded.
+    const pageMaxLedger = events.reduce(
+      (max, e) => (typeof e.ledger === 'number' && e.ledger > max ? e.ledger : max),
+      0
+    )
+    const foldedLedger = pageMaxLedger > 0 ? pageMaxLedger : lastLedger
     // RPC-observed chain tip, tracked separately — freshness reporting only,
     // never fed into the continuity check above or in ingestPage.
     const newObservedTip = res.latestLedger ?? observedTipLedger

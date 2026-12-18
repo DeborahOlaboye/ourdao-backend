@@ -1889,6 +1889,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       principal_repaid: string | null
       value_defaulted: string | null
       quarantined_events: string
+      decode_error_events: string
       last_ledger: number | null
       observed_tip_ledger: number | null
       cursor_updated_at: string | null
@@ -1921,6 +1922,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
          (SELECT principal_repaid   FROM dao_totals WHERE id = 1)                  AS principal_repaid,
          (SELECT value_defaulted    FROM dao_totals WHERE id = 1)                  AS value_defaulted,
          (SELECT count(*) FROM failed_events WHERE resolved_at IS NULL)            AS quarantined_events,
+         (SELECT count(*) FROM events WHERE decode_error IS NOT NULL)             AS decode_error_events,
          -- Issue #289: indexer_cursor has one row per tailed contract now.
          -- Same "worst row wins" aggregation as /ready — last_ledger,
          -- observed_tip_ledger and cursor_updated_at must come from the
@@ -2000,6 +2002,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
       principalRepaid: String(row?.principal_repaid ?? '0'),
       valueDefaulted: String(row?.value_defaulted ?? '0'),
       quarantinedEvents: Number(row?.quarantined_events ?? 0),
+      decodeErrorEvents: Number(row?.decode_error_events ?? 0),
       quarantineEscalatedAt: row?.quarantine_escalated_at ?? null,
       lastIndexedLedger: lastLedger,
       observedTipLedger: tipLedger,
@@ -2108,6 +2111,7 @@ export async function registerRoutes(app: FastifyInstance, opts: { nonceStore: N
             principalRepaid: { type: 'string' },
             valueDefaulted: { type: 'string' },
             quarantinedEvents: { type: 'integer' },
+            decodeErrorEvents: { type: 'integer' },
             quarantineEscalatedAt: { type: ['string', 'null'] },
             lastIndexedLedger: { type: ['integer', 'null'] },
             observedTipLedger: { type: ['integer', 'null'] },

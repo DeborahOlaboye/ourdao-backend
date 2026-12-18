@@ -1362,6 +1362,9 @@
                     "quarantinedEvents": {
                       "type": "integer"
                     },
+                    "decodeErrorEvents": {
+                      "type": "integer"
+                    },
                     "quarantineEscalatedAt": {
                       "type": "string",
                       "nullable": true

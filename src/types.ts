@@ -256,6 +256,11 @@ export interface DAOStats {
   // now counts distinct failing events, not failure count (one event can fail
   // multiple times but is counted once).
   quarantinedEvents: number
+  // Events whose topic/data tuple failed scValToNative (issue #686) —
+  // decode_error IS NOT NULL on the raw events log. Distinct from
+  // quarantinedEvents (fold failures): a decode failure has no re-decode
+  // path short of reindexing, so it only needs visibility, not a retry.
+  decodeErrorEvents: number
   // Issue #174: timestamp when quarantine last escalated to per-event folding.
   // An operator should alert when this transitions from null to non-null,
   // signaling data loss in one or more derived tables.
