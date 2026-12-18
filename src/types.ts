@@ -208,6 +208,7 @@ export interface FailedEventRow {
 // since existing rows in the database reference these strings.
 export const ADMIN_AUDIT_ACTIONS = [
   'resolve_quarantined_event',
+  'batch_resolve_quarantined_events',
   'reset_cursor',
   'manual_reindex',
   'clear_reorg',

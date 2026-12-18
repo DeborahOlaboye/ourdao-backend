@@ -11,7 +11,7 @@ import swaggerUi from '@fastify/swagger-ui'
 import { config } from '../config.js'
 import { pool } from '../db/index.js'
 import { registerCachePolicy } from './cache-policy.js'
-import { clientErrorHandler, frameworkErrors, registerErrorHandling } from './errors.js'
+import { clientErrorHandler, frameworkErrors, registerErrorHandling, parseCorsOrigins } from './errors.js'
 import { registerRoutes } from './routes/index.js'
 import { registerStreamEndpoint } from './stream.js'
 import { AuthFailureTracker, MemoryNonceStore, PostgresNonceStore, getAuthStats, type NonceStore } from '../auth.js'
@@ -222,8 +222,8 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
       },
       servers: [
         {
-          url: 'http://localhost:4000',
-          description: 'Development server',
+          url: process.env.PUBLIC_API_URL || 'http://localhost:4000',
+          description: process.env.PUBLIC_API_URL ? 'Configured API server' : 'Development server',
         },
       ],
       tags: [
@@ -305,7 +305,7 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
     app.log.warn('CORS_ORIGIN is set to "*" — all origins are allowed. Set CORS_ORIGIN to a specific origin for production.')
   }
   await app.register(cors, {
-    origin: origins === '*' ? true : origins.split(',').map((o) => o.trim()),
+    origin: origins === '*' ? true : parseCorsOrigins(origins),
   })
 
   // ── Rate limiting (issue #5) ──
@@ -416,16 +416,25 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
       },
     },
     async () => {
-      const timeout = (ms: number) =>
-        new Promise((_resolve, reject) => {
-          setTimeout(() => reject(new Error('timed out')), ms)
+      const timeout = (ms: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const promise = new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('timed out')), ms)
         })
+        return {
+          promise,
+          cancel: () => {
+            if (timer !== undefined) clearTimeout(timer)
+          },
+        }
+      }
 
       const [postgres, rpc] = await Promise.all([
         (async () => {
           const startedAt = Date.now()
+          const t = timeout(config.http.readyCheckTimeoutMs)
           try {
-            await Promise.race([pool.query('SELECT 1'), timeout(config.http.readyCheckTimeoutMs)])
+            await Promise.race([pool.query('SELECT 1'), t.promise])
             return { status: 'ok' as const, latencyMs: Date.now() - startedAt }
           } catch (error) {
             return {
@@ -433,12 +442,15 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
               latencyMs: Date.now() - startedAt,
               error: error instanceof Error ? error.message : String(error),
             }
+          } finally {
+            t.cancel()
           }
         })(),
         (async () => {
           const startedAt = Date.now()
+          const t = timeout(config.http.readyCheckTimeoutMs)
           try {
-            const health = (await Promise.race([rpcServer.getHealth(), timeout(config.http.readyCheckTimeoutMs)])) as { status: string }
+            const health = (await Promise.race([rpcServer.getHealth(), t.promise])) as { status: string }
             return { status: health.status === 'healthy' ? ('ok' as const) : ('degraded' as const), latencyMs: Date.now() - startedAt }
           } catch (error) {
             return {
@@ -446,6 +458,8 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
               latencyMs: Date.now() - startedAt,
               error: error instanceof Error ? error.message : String(error),
             }
+          } finally {
+            t.cancel()
           }
         })(),
       ])
@@ -602,11 +616,12 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
     // generic probe timeout rather than `postgres_unreachable` and never
     // gets a response body out at all.
     let timedOut = false
+    let readyTimer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
         pool.query('SELECT 1'),
         new Promise((_resolve, reject) => {
-          setTimeout(() => {
+          readyTimer = setTimeout(() => {
             timedOut = true
             reject(new Error('ready check timed out'))
           }, config.http.readyCheckTimeoutMs)
@@ -617,6 +632,8 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
         status: 'not ready',
         reason: timedOut ? 'postgres_timeout' : 'postgres_unreachable',
       })
+    } finally {
+      if (readyTimer !== undefined) clearTimeout(readyTimer)
     }
 
     // 2. Indexer cursor state
