@@ -102,7 +102,7 @@ path. Consumer-facing changes must link the corresponding
 - **Before changing the `events` table's storage shape, measure first.** Run `npm run bench:events` and read [`docs/events-storage.md`](./docs/events-storage.md) — it has the per-row size model, growth per unit of DAO activity, a per-index review, and the concrete threshold at which partitioning is worth its migration cost. A speculative storage change without numbers will be sent back for measurements.
 - **Bigints serialize as strings.** JSON has no native 128-bit integer type. Keep the existing conversion discipline — don't let a raw bigint reach a response body.
 - **`NUMERIC(40,0)` for amounts, `BIGINT` only for sequences.** On-chain `i128` amounts are `NUMERIC(40,0)` and cross the API as strings. Ledger/sequence numbers are `BIGINT` and returned as JSON numbers via a `BIGINT → number` parser scoped to the pool in `src/db/index.ts`. A token amount stored as `BIGINT` would be parsed to a `number` and lose precision above 2⁵³ silently — never do that. See the README's [Database schema](./README.md#database-schema).
-- **Schema changes are additive where possible.** If you must change an existing column, say so explicitly in the PR description, since the schema is applied on boot against existing databases.
+- **Schema changes are additive where possible.** If you must change an existing column, say so explicitly in the PR description, since the schema is applied on boot against existing databases. For a type change, follow the [worked expand/backfill/swap/contract example](./docs/DEPLOYMENT.md#example-widening-a-column-type) in the deployment guide.
 
 ### Schema changes
 
