@@ -306,6 +306,12 @@ $$ LANGUAGE plpgsql;
 -- Persistent quarantine escalation state (issues #172, #174, #384); see
 -- migrations/0023_quarantine_state.sql and 0033_multi_contract_quarantine_state.sql.
 -- Keyed per contract_id, not derived: never truncated by npm run reindex.
+-- `id` survives only as a vestigial nullable column from the pre-#384
+-- singleton design (0023 keyed this table on a single `id = 1` row;
+-- 0033_multi_contract_quarantine_state.sql re-keyed it on contract_id) so
+-- any database that predates 0033 doesn't need it dropped by hand; it's
+-- never read or written by current code — the same situation, and the same
+-- rationale, as indexer_cursor's own vestigial `id` above.
 CREATE TABLE IF NOT EXISTS quarantine_state (
   contract_id   TEXT PRIMARY KEY,
   id            SMALLINT DEFAULT 1,

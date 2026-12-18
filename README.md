@@ -540,7 +540,7 @@ npm run lint
 npm run typecheck
 ```
 
-877 tests across 122 files, covering:
+880 tests across 124 files, covering:
 
 - Event decode logic (`decodeEvent`, `toJsonSafe`) in isolation.
 - Every indexer handler (membership, loan lifecycle including defaults, treasury, staking, registry, commit-reveal privacy, document attachments) against a real Postgres instance — not mocked.

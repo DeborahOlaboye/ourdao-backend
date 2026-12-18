@@ -682,15 +682,15 @@ export async function persistQuarantineState(
   try {
     if (state === null) {
       await pool.query(
-        `INSERT INTO quarantine_state (contract_id, id, page_key, error_message, failures, escalated_at, updated_at)
-         VALUES ($1, 1, NULL, NULL, 1, NULL, now())
+        `INSERT INTO quarantine_state (contract_id, page_key, error_message, failures, escalated_at, updated_at)
+         VALUES ($1, NULL, NULL, 1, NULL, now())
          ON CONFLICT (contract_id) DO UPDATE SET page_key = NULL, error_message = NULL, failures = 1, escalated_at = NULL, updated_at = now()`,
         [targetContractId]
       )
     } else {
       await pool.query(
-        `INSERT INTO quarantine_state (contract_id, id, page_key, error_message, failures, escalated_at, updated_at)
-         VALUES ($1, 1, $2, $3, $4, ${isEscalating ? 'now()' : 'NULL'}, now())
+        `INSERT INTO quarantine_state (contract_id, page_key, error_message, failures, escalated_at, updated_at)
+         VALUES ($1, $2, $3, $4, ${isEscalating ? 'now()' : 'NULL'}, now())
          ON CONFLICT (contract_id) DO UPDATE SET page_key = $2, error_message = $3, failures = $4, escalated_at = COALESCE(EXCLUDED.escalated_at, quarantine_state.escalated_at), updated_at = now()`,
         [targetContractId, state.pageKey, state.errorMessage, state.failures]
       )
