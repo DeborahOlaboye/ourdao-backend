@@ -106,6 +106,12 @@ path. Consumer-facing changes must link the corresponding
 
 ### Schema changes
 
+When an idempotent `ALTER TABLE ... ADD CONSTRAINT` block is needed, catch only
+`duplicate_table OR duplicate_object` in a `DO $$ BEGIN ... EXCEPTION ... END $$`
+block. `duplicate_object` is the narrow rerun signal that the constraint already
+exists; broad exception clauses would silently hide real data or DDL failures
+(for example, `23505 unique_violation` for existing duplicate `event_id` rows).
+
 When adding a database migration:
 
 - **Pick a unique, sequential version number.** Migrations are numbered `0001`, `0002`, `0003`, etc. Look at the highest-numbered file in `src/db/migrations/` and use the next integer. Two migrations with the same version will conflict — `schema_migrations.version` is a primary key, so only one will ever be recorded.
