@@ -114,6 +114,8 @@ When adding a database migration:
 - **The fresh-database shortcut:** when `migrate()` runs against a database with no prior migrations (`schema_migrations` is empty), it records all migration files as applied without re-running their SQL. This is safe because `schema.sql` just created the end state directly. The SQL in your migration file is only executed against databases that predate it.
 - **Manual verification required.** The test suite does not exercise migrations — it applies `schema.sql` to a fresh database and truncates tables between tests. A migration needs manual verification against a pre-existing database to confirm the `ALTER` statement works as expected.
 
+- **Use `-- no-transaction` for `CONCURRENTLY` operations.** `CREATE INDEX CONCURRENTLY` (and its `REINDEX`/`DROP` variants) cannot run inside a transaction block. If your migration needs one, add `-- no-transaction` as the second line of the file (immediately after the `-- compat:` annotation). `migrate()` will run the file's SQL outside `BEGIN`/`COMMIT`. Because there is no rollback if the migration fails mid-way, your SQL **must be idempotent** (use `IF NOT EXISTS` / `IF EXISTS` guards). The migration-policy checker will reject a `CONCURRENTLY` statement in a file that is missing this marker, so the error surfaces at CI time rather than at deploy time.
+
 See the README's [Database schema](./README.md#database-schema) section for the full picture of how `schema.sql` and `migrations/` work together.
 
 ## What gets closed without review

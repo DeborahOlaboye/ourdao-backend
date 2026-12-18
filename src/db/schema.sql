@@ -327,7 +327,11 @@ CREATE TABLE IF NOT EXISTS reorg_halts (
   cleared_at       TIMESTAMPTZ,
   cleared_by       TEXT
 );
-CREATE INDEX IF NOT EXISTS reorg_halts_uncleared_idx ON reorg_halts (id DESC) WHERE cleared_at IS NULL;
+-- Issue #702: index leads with contract_id so a per-contract uncleared-halt
+-- lookup is an index seek, not a scan of all uncleared rows.
+CREATE INDEX IF NOT EXISTS reorg_halts_uncleared_idx
+    ON reorg_halts (contract_id, id DESC)
+ WHERE cleared_at IS NULL;
 
 -- One row per `doc_attn` event (issue #44): the existence and history of a
 -- proposal's attached documents, not the content hash itself (that's read
