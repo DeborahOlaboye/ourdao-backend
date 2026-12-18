@@ -105,6 +105,17 @@ export function parseContractIds(raw: string | undefined): string[] {
 }
 
 /**
+ * Parse the ADMIN_ALLOWLIST env var (issue #675) into uppercase Stellar
+ * addresses. Comma-separated, trimmed, de-duplicated. Empty/unset means no
+ * address may invoke admin actions (fail closed) — operators must opt in.
+ */
+export function parseAdminAllowlist(raw: string | undefined): string[] {
+  const trimmed = (raw ?? '').trim()
+  if (trimmed === '') return []
+  return [...new Set(trimmed.split(',').map((a) => a.trim().toUpperCase()).filter(Boolean))]
+}
+
+/**
  * Parse the CORS_ORIGIN env var into a Fastify-compatible origin value.
  *
  * - `"*"` → `"*"` (opt-in to wide-open CORS, triggers a warning)
@@ -285,6 +296,13 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // Issue #284: custom headers (API key, bearer token) for managed/private
     // Soroban RPC providers. Never log this value — see parseStellarRpcHeaders.
     rpcHeaders: parseStellarRpcHeaders(env.STELLAR_RPC_HEADERS),
+    // Issue #722: max times a rate-limited Soroban RPC call is retried
+    // before giving up (withRateLimitRetry in src/stellar/rpc.ts).
+    rpcMaxRetries: int(env, 'STELLAR_RPC_MAX_RETRIES', 5),
+    // Issue #722: upper bound on the exponential backoff between those
+    // retries, so a managed provider with a stricter rate-limit policy can
+    // tune aggressiveness without editing source.
+    rpcMaxBackoffMs: int(env, 'STELLAR_RPC_MAX_BACKOFF_MS', 32_000),
     networkPassphrase: str(env, 'NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
     // Stellar's nominal ledger close time (issue #139) — used by `/ready` to
     // turn a ledger-count lag into an estimated seconds-behind figure. Not an
@@ -293,6 +311,12 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
   },
   indexer: {
     startLedger: int(env, 'START_LEDGER', 0),
+    // Issue #692: per-contract START_LEDGER overrides. These three settings
+    // (startLedger, startLookbackLedgers, quarantineAfterFailures) are
+    // process-global across all tailed CONTRACT_IDS except for this map,
+    // which lets a newly-added contract cold-start from its own deploy ledger
+    // without changing an already-running contract's cursor.
+    contractStartLedgers: parseContractStartLedgers(env.CONTRACT_START_LEDGERS),
     startLookbackLedgers: int(env, 'START_LOOKBACK_LEDGERS', 17280),
     pollIntervalMs: int(env, 'POLL_INTERVAL_MS', 5000),
     pageLimit: positiveInt(env, 'EVENTS_PAGE_LIMIT', 100),
@@ -309,6 +333,9 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     // than transient and quarantines the offending event(s) instead of
     // retrying forever (issue #43).
     quarantineAfterFailures: positiveInt(env, 'INDEXER_QUARANTINE_AFTER_FAILURES', 3),
+    // How many ledgers of RPC tip backward-drift to tolerate before treating
+    // it as a genuine reorg rather than multi-node RPC failover (issue #257).
+    reorgGraceWindowLedgers: int(env, 'REORG_GRACE_WINDOW_LEDGERS', 10),
     // When CONTRACT_ID no longer matches the contract the saved cursor was
     // last advanced for (a redeploy — the contract has no upgrade path), the
     // indexer refuses to start so two deployments' state can't merge (issue
@@ -324,16 +351,20 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
   // no-ops (see src/cache/redis.ts): every read falls straight through to
   // Postgres, exactly as before this issue.
   cache: {
+    // Issue #716: a single `redisUrl` for every Redis-backed cache — both the
+    // member cache (src/cache/redis.ts) and the /stats/history cache
+    // (src/api/history-cache.ts) read this field. There is deliberately no
+    // separate history Redis URL: both historically read the same REDIS_URL
+    // env var, so a second field only duplicated the value and implied an
+    // independent configuration that never existed.
     redisUrl: str(env, 'REDIS_URL') || undefined,
     // 30s matches the existing `statsCacheMs` precedent above for the same
     // class of problem: a burst of polls against the same key collapses to
     // one Postgres read, and clients are never stale by more than this.
     memberCacheTtlSeconds: int(env, 'MEMBER_CACHE_TTL_SECONDS', 30),
-    // The /stats/history cache (src/api/history-cache.ts) shares the same
-    // optional Redis instance. Issue #504: its TTL was hardcoded at 3600;
+    // Issue #504: the /stats/history cache TTL was hardcoded at 3600;
     // keep that as the default but let operators tune it like the member cache.
     historyCacheTtlSeconds: positiveInt(env, 'HISTORY_CACHE_TTL_SECONDS', 3600),
-    historyRedisUrl: str(env, 'REDIS_URL') || undefined,
   },
   // Issue #503: the worker's cursor-write failures are process-local, so the
   // diagnostic is served by a tiny listener in the worker process rather than
@@ -368,6 +399,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
     exporterOtlpEndpoint: str(env, 'OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318/v1/traces'),
     serviceName: str(env, 'OTEL_SERVICE_NAME', 'ourdao-backend'),
   },
+  // Issue #675: addresses allowed to invoke admin write actions (re-evaluate,
+  // batch-resolve, clear-reorg). Empty means nobody — see parseAdminAllowlist.
+  auth: {
+    adminAllowlist: parseAdminAllowlist(env.ADMIN_ALLOWLIST),
+  },
   } as const
 }
 
@@ -375,6 +411,42 @@ export function resolveConfig(env: NodeJS.ProcessEnv) {
 export const config = resolveConfig(process.env)
 
 export type Config = typeof config
+
+/** Issue #715: the SSE heartbeat interval (src/api/stream.ts) as a named
+ *  constant so cross-field validation can check HTTP_CONNECTION_TIMEOUT_MS
+ *  against it instead of against a magic number. */
+export const SSE_HEARTBEAT_INTERVAL_MS = 30_000
+
+/** Issue #715: cross-field timing invariants that the per-field parsers
+ *  cannot see. Warns (never throws — existing deployments may already
+ *  violate these without visible harm) once at startup. */
+export function validateTimingInvariants(resolvedConfig: Config): void {
+  // HTTP_CONNECTION_TIMEOUT_MS is a socket inactivity timeout and must stay
+  // above the SSE heartbeat interval so an idle-but-healthy stream is never
+  // cut. `0` disables the timeout entirely, so it is exempt.
+  const connectionTimeoutMs = resolvedConfig.http.connectionTimeoutMs
+  if (connectionTimeoutMs !== 0 && connectionTimeoutMs <= SSE_HEARTBEAT_INTERVAL_MS) {
+    console.warn(
+      `[config] WARNING: HTTP_CONNECTION_TIMEOUT_MS=${connectionTimeoutMs} is at or below the ` +
+        `SSE heartbeat interval (${SSE_HEARTBEAT_INTERVAL_MS}ms) — idle /api/stream connections ` +
+        `will be cut despite being healthy. Raise it above ${SSE_HEARTBEAT_INTERVAL_MS}, or set 0 to disable.`
+    )
+  }
+  // STATS_CACHE_MS is expected to stay well under INDEXER_STALE_AFTER_MS:
+  // a cache TTL near the staleness threshold lets /api/stats serve results
+  // stale enough to look like an indexer problem. "Comfortably under" is
+  // enforced as at most half the staleness threshold (the default 5s against
+  // 120s is far below this line).
+  const statsCacheMs = resolvedConfig.http.statsCacheMs
+  const staleAfterMs = resolvedConfig.indexer.staleAfterMs
+  if (statsCacheMs > staleAfterMs / 2) {
+    console.warn(
+      `[config] WARNING: STATS_CACHE_MS=${statsCacheMs} is not comfortably under ` +
+        `INDEXER_STALE_AFTER_MS=${staleAfterMs} (expected at most ${Math.floor(staleAfterMs / 2)}) — ` +
+        `cached /api/stats results can outlive the indexer's own staleness signal.`
+    )
+  }
+}
 
 export function assertContractConfigured(resolvedConfig: Config = config): string {
   if (!resolvedConfig.stellar.contractId) {

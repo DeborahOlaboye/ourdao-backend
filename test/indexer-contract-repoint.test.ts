@@ -49,7 +49,7 @@ describe('indexer: contract repoint guard', () => {
     try {
       await applyEvent(client, decodedEvent('joined', { member: 'GA', fee: '10' }))
       await applyEvent(client, decodedEvent('loan_req', { id: 1, borrower: 'GA', amount: '5', total_repayment: '6' }))
-      await applyEvent(client, decodedEvent('interest', { interest: '1', active_members: 1 }))
+      await applyEvent(client, decodedEvent('interest', { interest: '1', active: 1 }))
     } finally {
       client.release()
     }

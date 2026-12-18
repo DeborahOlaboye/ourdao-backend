@@ -118,7 +118,7 @@ Each API process maintains **exactly one shared LISTEN connection** regardless o
 - **Database connections:** 1 per API process (the shared listener), not 1 per client
 - **Memory:** ~100-200 bytes per client for the `StreamClient` bookkeeping object
 - **File descriptors:** 1 socket per client (same as any HTTP connection)
-- **Connection cap:** `STREAM_MAX_CONNECTIONS` (global, default 1000) and `STREAM_MAX_CONNECTIONS_PER_IP` (per-source, default 10) enforce ceiling independent of database connections (issue #156)
+- **Connection cap:** `STREAM_MAX_CONNECTIONS` (global, default 100) and `STREAM_MAX_CONNECTIONS_PER_IP` (per-source, default 10) enforce ceiling independent of database connections (issue #156)
 
 When over the cap, new connection attempts receive `503 Too many concurrent stream connections` with a `Retry-After` header.
 
@@ -183,7 +183,7 @@ Clients refetch instead, using the same code path regardless of whether they lea
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `STREAM_MAX_CONNECTIONS` | 1000 | Global cap on concurrent SSE clients per API process |
+| `STREAM_MAX_CONNECTIONS` | 100 | Global cap on concurrent SSE clients per API process |
 | `STREAM_MAX_CONNECTIONS_PER_IP` | 10 | Per-source IP cap |
 | `STREAM_IDLE_TIMEOUT_MS` | 60000 | Socket idle timeout (closed by Node if no reads/writes) |
 | `STREAM_RETRY_AFTER_SECONDS` | 30 | `Retry-After` header value when over cap |

@@ -127,9 +127,9 @@ export const TREASURY_TIMELINE_SYMBOLS = [
  *  their data tuple (issue #26). The address position differs per symbol —
  *  `data[0]` for `joined`/`staked`/…, `data[1]` for `loan_req`/`loan_vote`/…
  *  — so `GET /api/members/:address/activity` matches with JSONB containment
- *  (`data @> '"G…"'`) rather than a fixed offset, and restricts to this set
- *  so an address that only appears as e.g. a treasury `destination` doesn't
- *  register as member activity. */
+ *  (`data @> '"G…"'`) rather than a fixed offset. Includes `doc_attn`'s
+ *  `caller` and the treasury `destination` symbols so a member who attached
+ *  a document or is the payee of a treasury proposal sees that activity. */
 export const MEMBER_ACTIVITY_SYMBOLS = [
   'joined',
   'exited',
@@ -147,6 +147,11 @@ export const MEMBER_ACTIVITY_SYMBOLS = [
   'tre_vote',
   'committed',
   'revealed',
+  'doc_attn',
+  'tre_prop',
+  'tre_wait',
+  'tre_exec',
+  'tre_rej',
 ] as const
 
 /** Event symbols that represent governance/admin actions rather than DAO
@@ -159,6 +164,27 @@ export const ADMIN_EVENT_SYMBOLS = [
   'policy',
   'paused',
   'unpaused',
+] as const
+
+/** Event symbols that are deliberately absent from all four categorization
+ *  lists above (issue #697). Every one has a reason it doesn't belong to a
+ *  timeline, the member activity feed, or the admin log; when adding a new
+ *  symbol to EVENT_FIELDS, either add it to one of the four lists or — only
+ *  if it genuinely fits nowhere — add it here with the same kind of
+ *  explanation, so test/event-symbol-categorization.test.ts keeps asserting
+ *  the whole catalog is accounted for. */
+export const UNCATEGORIZED_EVENT_SYMBOLS = [
+  // `interest` carries no entity id and no member/admin address — it names
+  // the pool-wide interest rate change itself. Its handler folds it into the
+  // interest_distributions derived table (read by /api/stats/history's
+  // interest series), which none of the four categorization lists models.
+  'interest',
+  // `doc_attn` names a proposal's document attachment (kind, proposal id,
+  // caller) rather than a lifecycle step, member action, or admin action —
+  // its handler folds it into the documents derived table read by
+  // /api/documents, and the attachment is not itself part of either
+  // proposal's timeline.
+  'doc_attn',
 ] as const
 
 export type EventSymbol = keyof typeof EVENT_FIELDS

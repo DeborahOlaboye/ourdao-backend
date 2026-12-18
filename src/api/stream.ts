@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Client, PoolClient } from 'pg'
-import { config } from '../config.js'
+import { config, SSE_HEARTBEAT_INTERVAL_MS } from '../config.js'
 import { createDedicatedClient, pool } from '../db/index.js'
 import { streamLogger } from '../logger.js'
 import { setCachePolicy } from './cache-policy.js'
@@ -620,7 +620,7 @@ export class StreamClient {
         type: 'heartbeat',
         timestamp: Date.now(),
       })
-    }, 30_000)
+    }, SSE_HEARTBEAT_INTERVAL_MS)
     if (this.heartbeatTimer.unref) {
       this.heartbeatTimer.unref()
     }
@@ -884,7 +884,7 @@ export async function registerStreamEndpoint(app: FastifyInstance): Promise<void
       reply.header('Retry-After', String(streamLimits.retryAfterSeconds))
       return reply.code(503).send({
         error: 'Too many concurrent stream connections from this address',
-        connectedStreams: connectedClients.size,
+        connectedStreams: ipCount,
         maxConnectionsPerIp: streamLimits.maxConnectionsPerIp,
       })
     }

@@ -1,4 +1,4 @@
-import { config } from './config.js'
+import { config, validateTimingInvariants } from './config.js'
 import { migrate } from './db/migrate.js'
 import { pool } from './db/index.js'
 import { buildServer, shutdownNonceStore } from './api/server.js'
@@ -13,6 +13,7 @@ const SHUTDOWN_TIMEOUT_MS = 10_000
 
 async function main(): Promise<void> {
   initTelemetry()
+  validateTimingInvariants(config)
   await migrate()
   const app = await buildServer()
   await app.listen({ port: config.http.port, host: config.http.host })

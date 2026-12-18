@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { pool } from '../src/db/index.js'
-import { breakingReasons, checkMigration, parseCompat } from '../src/db/migration-policy.js'
+import { breakingReasons, checkMigration, parseCompat, parseNoTransaction } from '../src/db/migration-policy.js'
 import { closeDb } from './db.js'
 
 afterAll(closeDb)
@@ -74,5 +74,31 @@ describe('migration reversibility policy (issue #197)', () => {
     const { rows } = await pool.query<{ version: number }>('SELECT version FROM schema_migrations')
     const recorded = new Set(rows.map((r) => r.version))
     for (const { name } of files) expect(recorded.has(Number.parseInt(name.slice(0, 4), 10)), name).toBe(true)
+  })
+})
+
+describe('parseNoTransaction and CONCURRENTLY policy (issue #703)', () => {
+  it('parseNoTransaction returns true only when -- no-transaction is present', () => {
+    expect(parseNoTransaction('-- compat: backward-compatible\n-- no-transaction\nCREATE INDEX CONCURRENTLY i ON t (c);')).toBe(true)
+    expect(parseNoTransaction('-- compat: backward-compatible\nCREATE INDEX i ON t (c);')).toBe(false)
+    // marker anywhere in the file is accepted
+    expect(parseNoTransaction('-- compat: backward-compatible\nSELECT 1;\n-- no-transaction\n')).toBe(true)
+  })
+
+  it('rejects a CONCURRENTLY statement in a transactional (non-opted-out) migration', () => {
+    const sql = '-- compat: backward-compatible\nCREATE INDEX CONCURRENTLY i ON t (c);'
+    const violations = checkMigration('0099_x.sql', sql)
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toMatch(/no-transaction/)
+  })
+
+  it('accepts a CONCURRENTLY statement when -- no-transaction is present', () => {
+    const sql = '-- compat: backward-compatible\n-- no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS i ON t (c);'
+    expect(checkMigration('0099_x.sql', sql)).toEqual([])
+  })
+
+  it('a normal migration (no CONCURRENTLY) is unaffected by the new check', () => {
+    const sql = '-- compat: backward-compatible\nCREATE INDEX IF NOT EXISTS i ON t (c);'
+    expect(checkMigration('0099_x.sql', sql)).toEqual([])
   })
 })

@@ -15,6 +15,8 @@ Entries that affect deployment or runtime state are annotated:
 ## [Unreleased]
 
 ### Added
+- **Event-symbol categorization coverage test**: asserts every `EVENT_FIELDS` key lands in at least one of `LOAN_TIMELINE_SYMBOLS` / `TREASURY_TIMELINE_SYMBOLS` / `MEMBER_ACTIVITY_SYMBOLS` / `ADMIN_EVENT_SYMBOLS` or the new explicit `UNCATEGORIZED_EVENT_SYMBOLS` allow-list (each entry carrying its own exclusion reason), so a newly added contract event symbol can no longer be silently under-exposed by every read API (#697).
+- **`quarantine_state.id` documented as vestigial**: the schema now explains, exactly as `indexer_cursor` already does for its own analogous column, that the nullable `SMALLINT DEFAULT 1` id survives only from the pre-#384 singleton design and is never read or written by current code, cross-referencing `0033_multi_contract_quarantine_state.sql`; the poller's quarantine inserts no longer name the column at all (#704).
 - **`GET /api/events` response gains `nextCursorParam`**: names which query parameter (`"before"` or `"after"`) to resubmit `nextCursor` as for the request's `order` — previously a client had to hardcode the `order`-to-parameter relationship itself, since nothing in the response said which one `nextCursor` paired with. Additive; `nextCursor` is unchanged (#667).
 - **Scheduled SSE stream load test**: weekly and on-demand CI runs `scripts/load-test-stream.sh` against Postgres with 200 clients and 20 notification rounds, preserving its pass/fail exit code and publishing connection and RSS-growth results (#497).
 - **Auth failure tracker coverage**: tests now pin capacity eviction to the lowest `nextAllowedAt` and exercise both periodic staleness rules (#498).

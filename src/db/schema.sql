@@ -226,12 +226,17 @@ CREATE TABLE IF NOT EXISTS daily_loan_stats (
 -- One row per `interest` event: the distribution history (issue #24).
 -- `event_id` is the raw events.id and is UNIQUE so a re-delivered event
 -- folds exactly once.
+-- `active_members` is NOT NULL (issue #714): EVENT_FIELDS' `interest` entry
+-- (`['interest', 'active']`, src/stellar/events.ts) names `active` as a
+-- published positional field of every real on-chain `interest` event — the
+-- same catalog that flags genuinely-unpublished fields (`loan_vote.weight`,
+-- `loan_appr.due_time`) as such — so the column is never legitimately absent.
 CREATE TABLE IF NOT EXISTS interest_distributions (
   id             BIGSERIAL PRIMARY KEY,
   event_id       TEXT NOT NULL UNIQUE,
   ledger         BIGINT NOT NULL,
   amount         NUMERIC(40,0) NOT NULL,
-  active_members INTEGER,
+  active_members INTEGER NOT NULL,
   tx_hash        TEXT,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -271,6 +276,10 @@ CREATE TABLE IF NOT EXISTS failed_events (
 ALTER TABLE failed_events ADD COLUMN IF NOT EXISTS resolution TEXT;
 ALTER TABLE failed_events ADD COLUMN IF NOT EXISTS resolution_note TEXT;
 ALTER TABLE failed_events ADD COLUMN IF NOT EXISTS contract_id TEXT;
+-- Idempotent constraint add: swallow only duplicate_table/duplicate_object,
+-- the narrow PostgreSQL codes for a relation or constraint that already exists.
+-- A duplicate-object exception is the rerun case, not a data or constraint
+-- failure; catching anything broader could hide a genuine invalid CHECK.
 DO $$ BEGIN
   ALTER TABLE failed_events ADD CONSTRAINT failed_events_resolution_check
     CHECK (resolution IS NULL OR resolution IN ('resolved', 'ignored'));
@@ -278,6 +287,9 @@ EXCEPTION WHEN duplicate_table OR duplicate_object THEN NULL;
 END $$;
 CREATE INDEX IF NOT EXISTS failed_events_contract_id_idx ON failed_events (contract_id);
 -- One row per distinct failing event (migration 0022, issue #171).
+-- Idempotent constraint add: duplicate_object means this constraint already
+-- exists on a rerun. Do not broaden this catch: a unique_violation (for
+-- duplicate event_id data) or another PostgreSQL error must still propagate.
 DO $$ BEGIN
   ALTER TABLE failed_events ADD CONSTRAINT failed_events_event_id_unique UNIQUE (event_id);
 EXCEPTION WHEN duplicate_table OR duplicate_object THEN NULL;
@@ -299,6 +311,12 @@ $$ LANGUAGE plpgsql;
 -- Persistent quarantine escalation state (issues #172, #174, #384); see
 -- migrations/0023_quarantine_state.sql and 0033_multi_contract_quarantine_state.sql.
 -- Keyed per contract_id, not derived: never truncated by npm run reindex.
+-- `id` survives only as a vestigial nullable column from the pre-#384
+-- singleton design (0023 keyed this table on a single `id = 1` row;
+-- 0033_multi_contract_quarantine_state.sql re-keyed it on contract_id) so
+-- any database that predates 0033 doesn't need it dropped by hand; it's
+-- never read or written by current code — the same situation, and the same
+-- rationale, as indexer_cursor's own vestigial `id` above.
 CREATE TABLE IF NOT EXISTS quarantine_state (
   contract_id   TEXT PRIMARY KEY,
   id            SMALLINT DEFAULT 1,
@@ -327,7 +345,11 @@ CREATE TABLE IF NOT EXISTS reorg_halts (
   cleared_at       TIMESTAMPTZ,
   cleared_by       TEXT
 );
-CREATE INDEX IF NOT EXISTS reorg_halts_uncleared_idx ON reorg_halts (id DESC) WHERE cleared_at IS NULL;
+-- Issue #702: index leads with contract_id so a per-contract uncleared-halt
+-- lookup is an index seek, not a scan of all uncleared rows.
+CREATE INDEX IF NOT EXISTS reorg_halts_uncleared_idx
+    ON reorg_halts (contract_id, id DESC)
+ WHERE cleared_at IS NULL;
 
 -- One row per `doc_attn` event (issue #44): the existence and history of a
 -- proposal's attached documents, not the content hash itself (that's read

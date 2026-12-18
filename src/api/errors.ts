@@ -148,11 +148,16 @@ export function classifyError(err: unknown): { status: number; error: string; co
   return { status: status5xx, error: 'internal server error', code: codeForStatus(status5xx), leak: true }
 }
 
+/** Parse CORS_ORIGIN into the list of allowed origins (split on comma, trim). */
+export function parseCorsOrigins(corsOrigin: string): string[] {
+  return corsOrigin.split(',').map((o) => o.trim())
+}
+
 /** Issue #376: is `origin` permitted by the configured CORS_ORIGIN? */
-function isAllowedCorsOrigin(origin: string): boolean {
+export function isAllowedCorsOrigin(origin: string): boolean {
   const allowed = config.http.corsOrigin
   if (allowed === '*') return true
-  return allowed.split(',').some((o) => o.trim() === origin)
+  return parseCorsOrigins(allowed).includes(origin)
 }
 
 /**

@@ -30,10 +30,12 @@ export function createHistoryCache(): {
   let connecting: Promise<void> | null = null
 
   async function redisClient(): Promise<RedisClientType | null> {
-    if (!config.cache.historyRedisUrl || process.env.VITEST || process.env.NODE_ENV === 'test') return null
+    // Issue #716: shares config.cache.redisUrl with the member cache
+    // (src/cache/redis.ts) — one optional Redis instance for all caches.
+    if (!config.cache.redisUrl || process.env.VITEST || process.env.NODE_ENV === 'test') return null
     if (!client) {
       client = createClient({
-        url: config.cache.historyRedisUrl,
+        url: config.cache.redisUrl,
         socket: { connectTimeout: 1000, reconnectStrategy: false },
       })
       client.on('error', (error) => console.warn('[history-cache] Redis error:', error.message))

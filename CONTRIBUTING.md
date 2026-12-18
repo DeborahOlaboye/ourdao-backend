@@ -102,9 +102,15 @@ path. Consumer-facing changes must link the corresponding
 - **Before changing the `events` table's storage shape, measure first.** Run `npm run bench:events` and read [`docs/events-storage.md`](./docs/events-storage.md) — it has the per-row size model, growth per unit of DAO activity, a per-index review, and the concrete threshold at which partitioning is worth its migration cost. A speculative storage change without numbers will be sent back for measurements.
 - **Bigints serialize as strings.** JSON has no native 128-bit integer type. Keep the existing conversion discipline — don't let a raw bigint reach a response body.
 - **`NUMERIC(40,0)` for amounts, `BIGINT` only for sequences.** On-chain `i128` amounts are `NUMERIC(40,0)` and cross the API as strings. Ledger/sequence numbers are `BIGINT` and returned as JSON numbers via a `BIGINT → number` parser scoped to the pool in `src/db/index.ts`. A token amount stored as `BIGINT` would be parsed to a `number` and lose precision above 2⁵³ silently — never do that. See the README's [Database schema](./README.md#database-schema).
-- **Schema changes are additive where possible.** If you must change an existing column, say so explicitly in the PR description, since the schema is applied on boot against existing databases.
+- **Schema changes are additive where possible.** If you must change an existing column, say so explicitly in the PR description, since the schema is applied on boot against existing databases. For a type change, follow the [worked expand/backfill/swap/contract example](./docs/DEPLOYMENT.md#example-widening-a-column-type) in the deployment guide.
 
 ### Schema changes
+
+When an idempotent `ALTER TABLE ... ADD CONSTRAINT` block is needed, catch only
+`duplicate_table OR duplicate_object` in a `DO $$ BEGIN ... EXCEPTION ... END $$`
+block. `duplicate_object` is the narrow rerun signal that the constraint already
+exists; broad exception clauses would silently hide real data or DDL failures
+(for example, `23505 unique_violation` for existing duplicate `event_id` rows).
 
 When adding a database migration:
 
@@ -113,6 +119,8 @@ When adding a database migration:
 - **Update `src/db/schema.sql` in the same PR.** `schema.sql` is the bootstrap baseline for fresh databases — it describes the *current* desired state after all migrations. Your migration applies the change to an *existing* database; `schema.sql` applies it to a *new* one. If you only add the migration file, a fresh database built from `schema.sql` won't have your change, because `CREATE TABLE IF NOT EXISTS` silently no-ops when the table already exists. The test suite builds from `schema.sql` alone, so a migration-only change is untested.
 - **The fresh-database shortcut:** when `migrate()` runs against a database with no prior migrations (`schema_migrations` is empty), it records all migration files as applied without re-running their SQL. This is safe because `schema.sql` just created the end state directly. The SQL in your migration file is only executed against databases that predate it.
 - **Manual verification required.** The test suite does not exercise migrations — it applies `schema.sql` to a fresh database and truncates tables between tests. A migration needs manual verification against a pre-existing database to confirm the `ALTER` statement works as expected.
+
+- **Use `-- no-transaction` for `CONCURRENTLY` operations.** `CREATE INDEX CONCURRENTLY` (and its `REINDEX`/`DROP` variants) cannot run inside a transaction block. If your migration needs one, add `-- no-transaction` as the second line of the file (immediately after the `-- compat:` annotation). `migrate()` will run the file's SQL outside `BEGIN`/`COMMIT`. Because there is no rollback if the migration fails mid-way, your SQL **must be idempotent** (use `IF NOT EXISTS` / `IF EXISTS` guards). The migration-policy checker will reject a `CONCURRENTLY` statement in a file that is missing this marker, so the error surfaces at CI time rather than at deploy time.
 
 See the README's [Database schema](./README.md#database-schema) section for the full picture of how `schema.sql` and `migrations/` work together.
 

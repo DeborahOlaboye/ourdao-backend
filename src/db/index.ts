@@ -17,7 +17,20 @@ import { dbPoolIdleClientErrorsTotal } from '../api/metrics.js'
 // never BIGINT — is documented in the README ("Database schema") and
 // CONTRIBUTING.md.
 const BIGINT_OID = 20
-const parseBigIntAsNumber = (value: string): number => Number.parseInt(value, 10)
+// Issue #724: every query path in this codebase uses pg's default text
+// result format, so BIGINT values arrive as decimal strings and
+// Number.parseInt is correct. The parser signature still accepts a
+// `format`, and a future binary result mode (or pg default change) would
+// hand this a Buffer — Number.parseInt(buffer, 10) stringifies the bytes
+// and returns a silently wrong number. Fail loudly instead.
+export const parseBigIntAsNumber = (value: string): number => {
+  if (typeof value !== 'string') {
+    throw new TypeError(
+      `parseBigIntAsNumber expected a text-format decimal string, got ${value === null ? 'null' : typeof value === 'object' ? (value as object).constructor?.name ?? 'object' : typeof value}`
+    )
+  }
+  return Number.parseInt(value, 10)
+}
 
 const scopedGetTypeParser = ((oid: number, format?: 'text' | 'binary') =>
   oid === BIGINT_OID
@@ -80,12 +93,18 @@ pool.on('error', (err) => {
  * concurrency only" — and would make `pool.end()` hang forever on shutdown,
  * since pg-pool's `end()` only resolves once every checked-out client has
  * been released, which a permanently-held listener connection never is.
+ *
+ * Issue #723: `applicationNameSuffix` identifies the role of this dedicated
+ * connection in `pg_stat_activity.application_name`. Defaults to
+ * `'-listener'` so existing callers that don't pass one keep the previous
+ * name; the maintenance loop passes `'-maintenance'` so its VACUUM
+ * connections are not mislabeled as the stream listener.
  */
-export function createDedicatedClient(): Client {
+export function createDedicatedClient(applicationNameSuffix = '-listener'): Client {
   return new Client({
     ...(connectionString ? { connectionString } : {}),
     types: { getTypeParser: scopedGetTypeParser },
-    application_name: `${config.db.applicationName}-listener`,
+    application_name: `${config.db.applicationName}${applicationNameSuffix}`,
   })
 }
 

@@ -119,12 +119,13 @@ All configuration is environment-driven — see [`.env.example`](./.env.example)
 | `HISTORY_CACHE_TTL_SECONDS` | TTL (seconds) for `GET /api/stats/history`'s Redis/in-process cache (default 3600; must be a positive integer, issue #504). Mirrors `MEMBER_CACHE_TTL_SECONDS`; both use `REDIS_URL`. |
 | `WORKER_DIAGNOSTICS_HOST` / `WORKER_DIAGNOSTICS_PORT` | Loopback-only listener in the **worker** process exposing per-contract cursor-write failures (defaults `127.0.0.1:4010`, issue #503). The API process cannot serve this process-local state; see [Indexer diagnostics](#indexer-diagnostics). |
 | `START_LEDGER` / `START_LOOKBACK_LEDGERS` | Where to start indexing on a cold start. Public Soroban RPC only retains ~24h of events, so an old start ledger gets clamped to the oldest the RPC still serves. |
-| `POLL_INTERVAL_MS` / `EVENTS_PAGE_LIMIT` | Indexer poll cadence and page size. |
+| `POLL_INTERVAL_MS` / `EVENTS_PAGE_LIMIT` | Indexer poll cadence and page size. Each tailed `CONTRACT_IDS` entry makes its own `getLatestLedger`/`getLedgerHash` RPC calls per tick (roughly 2–3 RPC calls per contract per tick, independent of event volume). |
+| `REORG_GRACE_WINDOW_LEDGERS` | Ledgers of RPC tip backward-drift tolerated before treating it as a reorg rather than multi-node RPC failover (default 10). |
 | `POLL_MAX_BACKOFF_MS` | Cap for exponential backoff after consecutive poll failures (default 60s). |
 | `DRAIN_MAX_PAGES` | Max pages per poll drain cycle when catching up (default 20). |
 | `DRAIN_MAX_MS` | Max wall-clock ms for a single drain cycle (default 30s). |
 | `INDEXER_STALE_AFTER_MS` | How long (ms) the cursor can be idle before `/ready` reports stale (default 120s). |
-| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). See [Quarantine](#quarantine). |
+| `INDEXER_QUARANTINE_AFTER_FAILURES` | After this many consecutive whole-page failures with the same error on the same page, the poller quarantines the offending event(s) instead of retrying forever (default 3). **Process-global across `CONTRACT_IDS`.** See [Quarantine](#quarantine). |
 | `INDEXER_RESET_ON_CONTRACT_CHANGE` | `true` for one boot to wipe the cursor + derived tables when `CONTRACT_ID` changes (redeploy). Default `false` — a mismatch refuses to start. See [Redeploying the contract](#redeploying-the-contract). |
 | `CORS_ORIGIN` | Comma-separated allowed origins for the API (the frontend's URL). Defaults to `http://localhost:3000`. Set to `*` to allow all origins (a warning is logged at startup). |
 | `RATE_LIMIT_MAX` | Global rate limit: max requests per window per IP (default 100). |
@@ -248,7 +249,7 @@ Base path: `/api`.
 | `GET /api/members` | Active members. |
 | `GET /api/members/:address` | Single member. |
 | `GET /api/members/:address/summary` | Member's dashboard data, including the member row, up to 100 loans, unread notification count, and their relative position to DAO totals (share percentages in basis points) in a single consistent snapshot. |
-| `GET /api/members/:address/activity` | Every event that names this address as a participant (joins, stakes, loan actions, votes), newest first (issue #26). `?before=<ledger>` cursor. Each entry is the decoded event: `id`, `symbol`, `ledger`, `timestamp`, `tx_hash`, and named `fields`. |
+| `GET /api/members/:address/activity` | Every event that names this address as a participant (joins, stakes, loan actions, votes, document attachments via `doc_attn` `caller`, treasury destinations via `tre_prop`/`tre_wait`/`tre_exec`/`tre_rej`), newest first (issue #26). `?before=<ledger>` cursor. Each entry is the decoded event: `id`, `symbol`, `ledger`, `timestamp`, `tx_hash`, and named `fields`. `?symbol=` accepts the member-activity set: `joined`, `exited`, `claimed`, `staked`, `unstaked`, `name_reg`, `loan_req`, `loan_edit`, `loan_vote`, `loan_appr`, `loan_rpy`, `loan_dflt`, `loan_exp`, `tre_vote`, `committed`, `revealed`, `doc_attn`, `tre_prop`, `tre_wait`, `tre_exec`, `tre_rej`. |
 | `GET /api/proposals/loan` | Loan proposals with vote tallies (`votes_for`/`votes_against`), a distinct `voter_count`, and an explicit `tallies_weighted: false` flag. Optional `?status=`, `?order=asc|desc` (default `desc`), `?before=<id>`, `?after=<id>` (issue #508). |
 | `GET /api/proposals/loan/:id` | Single loan proposal, with the same tallies and `tallies_weighted: false` flag as the list. A nonexistent id returns `404` (unlike the timeline routes); a non-numeric id is a `400`. |
 | `GET /api/loans` | Loans. Optional `?borrower=`, `?status=`, `?order=asc|desc` (default `desc`), `?before=<id>`, `?after=<id>` for pagination (issue #508). `status` is `active`, `repaid`, or `defaulted` — a loan is marked defaulted once it's past due plus the policy's grace period (permissionless on-chain, see `ourdao-contracts`). Each loan includes derived `interest_charge` and `repaid_amount` fields. |
@@ -260,7 +261,7 @@ Base path: `/api`.
 | `GET /api/notifications?address=` | Notifications for an address. |
 | `PATCH /api/notifications/:id/read` | Mark one notification read. |
 | `PATCH /api/notifications/read-all?address=` | Mark every unread notification for an address read. |
-| `GET /api/events` | Raw event feed. Optional `?symbol=`, `?before=<id|ledger>`, `?after=<id|ledger>`, `?order=asc|desc`. |
+| `GET /api/events` | Raw event feed. Optional `?symbol=`, `?before=<id|ledger>`, `?after=<id|ledger>`, `?order=asc|desc`, `?decode_error=true|false`. |
 | `GET /api/admin/log` | Admin/governance audit trail — init, admin add/remove, threshold changes, policy changes, pause/unpause. Optional `?symbol=`, `?contract=`, `?before=<ledger>`, `?limit=` (issue #509). |
 | `GET /api/documents?kind=&proposal_id=` | A proposal's attached-document history (issue #44) — existence/history only, never the content hash (still read live from the contract via `get_document`). `kind` (`loan` or `treasury`) and `proposal_id` are both required, since loan and treasury proposal ids are drawn from independent sequences and collide. `?before=<ledger>` cursor. |
 | `GET /api/admin/failed-events` | Quarantined events (issue #43) — the operator-facing detail behind `/api/stats.quarantinedEvents`. Each row has the event id, `contract_id`, symbol, ledger, and `resolved_at` (issue #168, null while still outstanding); raw error text stays in Postgres and the raw `events` row is untouched. `?unresolved=true` narrows the list to `resolved_at IS NULL`; `?contract=` scopes rows and `X-Total-Count` to one deployment. |
@@ -275,7 +276,7 @@ Base path: `/api`.
 - `GET /ready` — Readiness probe (checks Postgres reachability and indexer freshness; a recorded ledger discontinuity answers `503` with `reason: reorg_detected`, see [Reorg detection](#reorg-detection); a failing indexer-state query other than a missing table answers `503` with `reason: postgres_error`, issue #347)
 - `GET /version` — Build metadata (version, commit, build date)
 - `GET /metrics` — Prometheus scrape endpoint (issue #274): `ourdao_sse_connections` (gauge, currently open SSE connections), `ourdao_sse_connections_total` (counter, SSE connections opened ever), `ourdao_sse_messages_total` (counter, SSE messages written, labeled by `event_type`), plus Node.js's default process/runtime metrics
-- `GET /api/stats` — Aggregate DAO statistics (members, loans, proposals, money figures from `dao_totals`, quarantine count, indexer state, and `reorgDetected`/`reorgHalt` for an uncleared ledger discontinuity)
+- `GET /api/stats` — Aggregate DAO statistics (members, loans, proposals, money figures from `dao_totals`, quarantine count, `decodeErrorEvents` (rows with a non-null `decode_error`), indexer state, and `reorgDetected`/`reorgHalt` for an uncleared ledger discontinuity)
 - `GET /api/stats/history` — Daily loan principal lent/repaid, defaults, defaulted value, and cumulative default rate (`data` timeseries; money values are decimal strings), read from `daily_loan_stats`
 
 **Members:**
@@ -283,7 +284,7 @@ Base path: `/api`.
 - `GET /api/members` — Active members list
 - `GET /api/members/:address` — Single member details
 - `GET /api/members/:address/summary` — Member dashboard (member row, loans, notifications, relative position)
-- `GET /api/members/:address/activity` — Member's cross-entity activity feed (`?symbol=` narrows it to one of the member-activity event kinds; an out-of-set symbol is a `400`; plus `?before=<ledger>` and `?limit=`)
+- `GET /api/members/:address/activity` — Member's cross-entity activity feed (`?symbol=` narrows it to one of the member-activity event kinds — `joined`, `exited`, `claimed`, `staked`, `unstaked`, `name_reg`, `loan_req`, `loan_edit`, `loan_vote`, `loan_appr`, `loan_rpy`, `loan_dflt`, `loan_exp`, `tre_vote`, `committed`, `revealed`, `doc_attn`, `tre_prop`, `tre_wait`, `tre_exec`, `tre_rej`; an out-of-set symbol is a `400`; plus `?before=<ledger>` and `?limit=`)
 
 **Loans:**
 
@@ -307,7 +308,7 @@ Base path: `/api`.
 
 **Events & History:**
 
-- `GET /api/events` — Raw event feed (optional filters: `?symbol=`, `?contract=`, `?before=`, `?after=`, `?order=`)
+- `GET /api/events` — Raw event feed (optional filters: `?symbol=`, `?contract=`, `?before=`, `?after=`, `?order=`, `?decode_error=true|false`)
 - `GET /api/interest` — Interest distribution history, read from `interest_distributions`
 - `GET /api/documents` — Document attachment history, newest ledger first. All filters optional and combinable: `?kind=loan|treasury`, `?proposal_id=` (requires `kind` — loan and treasury ids collide), `?caller=<G… address>` (a member's attachments), plus `?before=<ledger>` and `?limit=`
 
@@ -539,7 +540,7 @@ npm run lint
 npm run typecheck
 ```
 
-874 tests across 122 files, covering:
+880 tests across 124 files, covering:
 
 - Event decode logic (`decodeEvent`, `toJsonSafe`) in isolation.
 - Every indexer handler (membership, loan lifecycle including defaults, treasury, staking, registry, commit-reveal privacy, document attachments) against a real Postgres instance — not mocked.

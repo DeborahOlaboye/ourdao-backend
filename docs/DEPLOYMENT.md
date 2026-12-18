@@ -93,6 +93,8 @@ The Soroban RPC retains approximately **24 hours** of raw event history. On a co
 
 **`START_LEDGER`** — the ledger sequence number of the OurDAO contract's deployment transaction. Set this to the ledger the contract was deployed at, not `0`.
 
+**`START_LEDGER`, `START_LOOKBACK_LEDGERS`, and `INDEXER_QUARANTINE_AFTER_FAILURES` are process-global across every contract in `CONTRACT_IDS`.** The cold-start ledger choice (and lookback / quarantine thresholds) applies identically to every newly-added contract; there is no per-contract quarantine threshold. Use `CONTRACT_START_LEDGERS` (`CONTRACT_ID=ledger` pairs) to override `START_LEDGER` per contract on cold start.
+
 Getting it right:
 - Find the contract's deployment transaction in a Stellar explorer (e.g. [Stellar Expert](https://stellar.expert) or [Stellarchain.io](https://stellarchain.io)) and note its ledger sequence number.
 - Set `START_LEDGER=<that number>` before the first boot.
@@ -176,6 +178,10 @@ provided per request and never stored as a deploy-time secret.
 
 Setting it to `*` is supported as an explicit opt-in and logs a warning at startup.
 
+### `PUBLIC_API_URL`
+
+**Defaults to `http://localhost:4000`.** Set this to the public base URL of the deployed API (e.g. `https://api.ourdao.xyz`). Swagger UI's "Try it out" and the generated `openapi.json` `servers[]` entry use this value so clients target the real deployment instead of localhost.
+
 ### `NETWORK_PASSPHRASE`
 
 Defaults to the Stellar testnet passphrase. For mainnet set it to:
@@ -203,6 +209,7 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `PORT` | `4000` | API listen port. |
 | `HOST` | `0.0.0.0` | API listen address. |
 | `CORS_ORIGIN` | `http://localhost:3000` | **Set to the real frontend origin in production.** See above. |
+| `PUBLIC_API_URL` | `http://localhost:4000` | **Set to the real API base URL in production.** Used for Swagger/OpenAPI `servers[]`. See above. |
 | `CONTRACT_ID` | _(none)_ | **Required.** The deployed OurDAO contract id. |
 | `SOROBAN_RPC_URL` | testnet | Set to your preferred RPC endpoint. Public endpoints are rate-limited. |
 | `NETWORK_PASSPHRASE` | testnet | **Set to mainnet passphrase for mainnet deployments.** |
@@ -215,13 +222,14 @@ All configuration is environment-driven. See [`.env.example`](../.env.example) f
 | `NONCE_STORE` | `postgres` | Keep `postgres` for multi-instance API. |
 | `START_LEDGER` | `0` | **Set to the contract's deploy ledger on first boot.** See above. |
 | `START_LOOKBACK_LEDGERS` | `17280` | Used only when `START_LEDGER=0`. |
-| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). |
+| `POLL_INTERVAL_MS` | `5000` | How often the worker polls for new events (ms). **Each tailed contract in `CONTRACT_IDS` makes its own `getLatestLedger`/`getLedgerHash` RPC calls per tick**, independent of event volume — budget roughly 2–3 RPC calls per contract per tick (plus one `getEvents` page per contract). A second or third `CONTRACT_IDS` entry multiplies RPC call volume linearly with contract count, not just with event volume. A per-tick shared-tip cache is not used: multi-contract tailing keeps each contract's backoff/failure state independent on purpose (issue #289), and a shared tip would couple those failure domains. Budget for ~N×(2–3) RPC calls per `POLL_INTERVAL_MS` instead. |
+| `REORG_GRACE_WINDOW_LEDGERS` | `10` | Ledgers of RPC tip backward-drift tolerated before treating it as a reorg rather than multi-node RPC failover. |
 | `EVENTS_PAGE_LIMIT` | `100` | Events fetched per RPC call. |
 | `POLL_MAX_BACKOFF_MS` | `60000` | Cap for exponential backoff after consecutive poll failures. |
 | `DRAIN_MAX_PAGES` | `20` | Max pages drained per poll cycle when catching up. |
 | `DRAIN_MAX_MS` | `30000` | Max wall-clock ms for one drain cycle. |
 | `INDEXER_STALE_AFTER_MS` | `120000` | Cursor idle time before `/ready` reports `503`. |
-| `INDEXER_QUARANTINE_AFTER_FAILURES` | `3` | Consecutive failures before an event is quarantined instead of retried. |
+| `INDEXER_QUARANTINE_AFTER_FAILURES` | `3` | Consecutive failures before an event is quarantined instead of retried. Process-global across `CONTRACT_IDS`. |
 | `INDEXER_RESET_ON_CONTRACT_CHANGE` | `false` | Set to `true` for one boot when repointing at a new contract. **Unset after.** |
 | `RATE_LIMIT_MAX` | `100` | Requests per window per IP. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window (ms). |
@@ -395,6 +403,19 @@ curl http://localhost:4000/version
 Migrations have **no down path**. Instead, every migration must be **backward-compatible with the previous application release**: the image that ran before this one must keep working against the schema this one leaves behind. In practice that means additive changes only (new nullable or defaulted columns, new tables, new indexes) and *expand/contract* for anything else — a rename, type change, drop or tighter constraint ships as an additive step in one release and the destructive step in a later release, once no running image depends on the old shape.
 
 Each file under `src/db/migrations/` declares this on its first line (`-- compat: backward-compatible` or `-- compat: breaking (<reason>)`), and `test/migration-policy.test.ts` fails on a missing annotation or on a destructive statement (`DROP COLUMN`, `RENAME`, `ALTER COLUMN … TYPE`, `SET NOT NULL`, `ADD CONSTRAINT`, …) in a file annotated compatible. CONTRIBUTING's "Schema changes" makes this a review requirement.
+
+### Example: widening a column type
+
+Migration `0001_widen_vote_columns.sql` changed `votes_for` and `votes_against` on `loan_proposals` and `treasury_proposals` from `INTEGER` to `NUMERIC(40,0)` in one `ALTER COLUMN ... TYPE`. That was a reasonable one-shot change for these small tables: the table rewrite and its lock were expected to be short. Do not assume the same is safe for a large or busy table. PostgreSQL may rewrite the table while holding a strong lock, blocking reads or writes for the duration.
+
+For a large table, use an expand/backfill/swap/contract rollout over separate releases:
+
+1. **Expand:** add a nullable `NUMERIC(40,0)` replacement column in a backward-compatible migration. Keep the existing `INTEGER` column and keep the old application release working.
+2. **Backfill and synchronize:** deploy code that writes both columns while continuing to read the old column. After every old application instance has been replaced, backfill existing rows in bounded batches from the old column to the new one. Check that the values agree and that the backfill is complete. If old and new application versions must overlap while writing, use a synchronization mechanism that also covers writes from the old version; new-version dual writes alone do not do that.
+3. **Swap reads:** in a later release, read from the new column. Keep the old column during the rollback window, and retain dual writes only as long as supported older code needs them.
+4. **Contract:** after no supported application version reads or writes the old column, drop it in a later migration and remove the compatibility code.
+
+Apply the final shape to `src/db/schema.sql` as well as writing each migration for existing databases. For the vote-column change, the replacement columns would hold the same tallies as the `votes_for`/`votes_against` columns widened by migration `0001`; the staged approach avoids making a large table endure that one-shot type rewrite.
 
 ## Rolling back a bad deploy
 
