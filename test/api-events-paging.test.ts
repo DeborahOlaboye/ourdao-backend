@@ -61,3 +61,61 @@ describe('API: /events paging and sorting', () => {
     expect(body.map((e: { id: string }) => e.id)).toEqual(['100-3', '100-2', '100-1'])
   })
 })
+
+// Issue #747: ?symbol= combined with the (ledger, id) cursor. Ledger 100
+// interleaves two symbols, so a filtered page that ends at the ledger boundary
+// must neither skip nor repeat a row of the other symbol.
+describe('API: /events symbol filter across same-ledger cursor boundaries (issue #747)', () => {
+  let app: FastifyInstance
+
+  beforeEach(async () => {
+    await resetDb()
+    app = await buildServer()
+    await app.ready()
+
+    await query(`
+      INSERT INTO events (id, ledger, closed_at, contract_id, symbol, topics, data) VALUES
+      ('100-1', 100, now(), 'C1', 'staked', '[]', '[]'),
+      ('100-2', 100, now(), 'C1', 'committed', '[]', '[]'),
+      ('100-3', 100, now(), 'C1', 'staked', '[]', '[]'),
+      ('100-4', 100, now(), 'C1', 'committed', '[]', '[]'),
+      ('101-1', 101, now(), 'C1', 'staked', '[]', '[]'),
+      ('101-2', 101, now(), 'C1', 'committed', '[]', '[]'),
+      ('101-3', 101, now(), 'C1', 'staked', '[]', '[]')
+    `)
+  })
+
+  const ids = (body: { events: { id: string }[] }) => body.events.map((e) => e.id)
+
+  it('?symbol= with ?before= returns only that symbol, in order, across the ledger boundary', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/events?symbol=staked&before=101-1' })
+    expect(ids(res.json())).toEqual(['100-3', '100-1'])
+  })
+
+  it('?symbol= with ?after= and ?order=asc returns only that symbol, in order, across the ledger boundary', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/events?symbol=committed&after=100-1&order=asc' })
+    expect(ids(res.json())).toEqual(['100-2', '100-4', '101-2'])
+  })
+
+  it('walking a symbol-filtered feed one row at a time neither skips nor repeats a row at the boundary', async () => {
+    const seen: string[] = []
+    let next: string | null = '/api/events?symbol=staked&limit=1'
+    for (let page = 0; next !== null && page < 10; page++) {
+      const body = (await app.inject({ method: 'GET', url: next })).json()
+      seen.push(...ids(body))
+      next = body.nextCursor ? `/api/events?symbol=staked&limit=1&${body.nextCursorParam}=${body.nextCursor}` : null
+    }
+    expect(seen).toEqual(['101-3', '101-1', '100-3', '100-1'])
+  })
+
+  it('an unfiltered page at the same before= cursor still returns every symbol at the boundary', async () => {
+    const unfiltered = ids((await app.inject({ method: 'GET', url: '/api/events?before=101-1' })).json())
+    const staked = ids((await app.inject({ method: 'GET', url: '/api/events?symbol=staked&before=101-1' })).json())
+    const committed = ids((await app.inject({ method: 'GET', url: '/api/events?symbol=committed&before=101-1' })).json())
+
+    expect(unfiltered).toEqual(['100-4', '100-3', '100-2', '100-1'])
+    expect(staked).toEqual(['100-3', '100-1'])
+    expect(committed).toEqual(['100-4', '100-2'])
+    expect([...staked, ...committed].sort()).toEqual([...unfiltered].sort())
+  })
+})
