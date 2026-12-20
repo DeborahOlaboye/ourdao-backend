@@ -101,6 +101,24 @@ export async function getLatestLedgerInfo(): Promise<{ sequence: number; hash: s
 }
 
 /**
+ * Issue #745: `getLedgers` behind the same 429 retry as getLatestLedger.
+ * Exported so the retry path can be exercised directly — through
+ * getLedgerHash alone, a retry that gave up and a retry that was never
+ * applied both surface as the same `null`.
+ *
+ * `limit` defaults to 10. `operation` labels the retry log lines and the
+ * rate-limit counter; getLedgerHash passes its own name so existing series
+ * keep their label.
+ */
+export async function getLedgers(
+  startLedger: number,
+  limit = 10,
+  operation = 'getLedgers'
+): Promise<Awaited<ReturnType<typeof server.getLedgers>>> {
+  return withRateLimitRetry(operation, () => server.getLedgers({ startLedger, pagination: { limit } }))
+}
+
+/**
  * Issues #127/#128: the ledger hash at `sequence`, for poller.ts's
  * hash-based reorg check. Never rejects. Distinguishes a genuine
  * "ledger not found in the response" (retention expiry) from a thrown
@@ -115,9 +133,7 @@ export type LedgerHashLookup =
 
 export async function getLedgerHash(sequence: number): Promise<LedgerHashLookup> {
   try {
-    const res = await withRateLimitRetry('getLedgerHash', () =>
-      server.getLedgers({ startLedger: sequence, pagination: { limit: 1 } })
-    )
+    const res = await getLedgers(sequence, 1, 'getLedgerHash')
     const ledger = res.ledgers?.[0]
     if (!ledger || ledger.sequence !== sequence) return { ok: false, reason: 'retention' }
     return { ok: true, hash: ledger.hash }

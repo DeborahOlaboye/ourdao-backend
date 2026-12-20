@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getLatestLedger, server } from '../src/stellar/rpc.js'
+import { getLatestLedger, getLedgers, server } from '../src/stellar/rpc.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -95,5 +95,53 @@ describe('withRateLimitRetry', () => {
       expect(doc).toMatch(/\[rpc\].*exhausted rate-limit retry budget/)
       expect(doc).toMatch(/\|\s*`error`\s*\|/)
     })
+  })
+})
+
+// Issue #745: getLedgers is the RPC call behind getLedgerHash. Driving it
+// directly means a dropped retry wrapper fails here, instead of being hidden
+// by getLedgerHash's catch-all that turns every failure into null.
+describe('getLedgers retry and arguments (issue #745)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const response = {
+    ledgers: [{ sequence: 123, hash: 'HASH_123' }],
+  } as unknown as Awaited<ReturnType<typeof server.getLedgers>>
+
+  it('retries a 429 and returns the eventual successful response', async () => {
+    const spy = vi.spyOn(server, 'getLedgers').mockRejectedValueOnce({ code: 429 }).mockResolvedValueOnce(response)
+    const result = getLedgers(123)
+    await vi.runAllTimersAsync()
+    await expect(result).resolves.toBe(response)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('passes startLedger and an explicit limit through to the RPC', async () => {
+    const spy = vi.spyOn(server, 'getLedgers').mockResolvedValue(response)
+    await getLedgers(500, 25)
+    expect(spy).toHaveBeenCalledWith({ startLedger: 500, pagination: { limit: 25 } })
+  })
+
+  it('defaults limit to 10 when omitted', async () => {
+    const spy = vi.spyOn(server, 'getLedgers').mockResolvedValue(response)
+    await getLedgers(500)
+    expect(spy).toHaveBeenCalledWith({ startLedger: 500, pagination: { limit: 10 } })
+  })
+
+  it('gives up after the retry budget and rethrows the 429', async () => {
+    const err = { status: 429 }
+    const spy = vi.spyOn(server, 'getLedgers').mockRejectedValue(err)
+    const result = getLedgers(123).catch((e) => e)
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(err)
+    expect(spy).toHaveBeenCalledTimes(6) // initial attempt + 5 retries
   })
 })
