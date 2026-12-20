@@ -26,6 +26,7 @@ import {
 import { applyEvent, channelMap } from '../src/indexer/handlers.js'
 import { decodedEvent } from './fixtures.js'
 import type { FastifyReply } from 'fastify'
+import { sseConnectionsGauge, sseConnectionsTotal, sseMessagesTotal } from '../src/api/metrics.js'
 
 // A minimal fake of the pieces of FastifyReply StreamClient actually uses, so
 // #157's backpressure logic (queue growth, stall-timeout disconnect,
@@ -955,5 +956,81 @@ describe('Stream end-to-end over real Postgres', () => {
     expect(real.data.payload).toMatchObject({ symbol: 'loan_disburse' })
 
     res2.destroy()
+  })
+})
+
+// Issue #746: the SSE metrics must move through a real connection, not merely
+// be registered. Every assertion reads the prom-client values back around a
+// genuine socket opened with app.listen, so a path that forgets to increment
+// or decrement one of them fails here.
+describe('SSE metrics move through a real connection lifecycle (issue #746)', () => {
+  let app: FastifyInstance
+  let base = ''
+
+  const gauge = async () => (await sseConnectionsGauge.get()).values[0]?.value ?? 0
+  const total = async () => (await sseConnectionsTotal.get()).values[0]?.value ?? 0
+  const messages = async (eventType: string) =>
+    (await sseMessagesTotal.get()).values.find((v) => v.labels.event_type === eventType)?.value ?? 0
+
+  async function waitUntil(condition: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!(await condition())) {
+      if (Date.now() > deadline) throw new Error('metric did not reach the expected value in time')
+      await new Promise((r) => setTimeout(r, 10))
+    }
+  }
+
+  async function connect(): Promise<import('node:http').IncomingMessage> {
+    const http = await import('node:http')
+    return new Promise((resolve, reject) => {
+      const req = http.get(`${base}/api/stream`, (res) => resolve(res))
+      req.on('error', reject)
+    })
+  }
+
+  beforeEach(async () => {
+    await resetDb()
+    resetConnectedStreamsForTests()
+    app = await buildServer()
+    await app.ready()
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    const address = app.server.address()
+    if (!address || typeof address === 'string') throw new Error('expected TCP address')
+    base = `http://127.0.0.1:${address.port}`
+  })
+
+  afterEach(async () => {
+    resetConnectedStreamsForTests()
+    await app.close()
+  })
+
+  it('opening a stream raises the gauge and the total by one; closing it lowers the gauge and leaves the total alone', async () => {
+    const gaugeBefore = await gauge()
+    const totalBefore = await total()
+
+    const res = await connect()
+    expect(res.statusCode).toBe(200)
+    await waitUntil(async () => (await gauge()) === gaugeBefore + 1)
+    expect(await total()).toBe(totalBefore + 1)
+
+    res.destroy()
+    await waitUntil(async () => (await gauge()) === gaugeBefore)
+    expect(await total()).toBe(totalBefore + 1)
+  })
+
+  // The handshake and channel fan-out both report under the 'notification'
+  // event_type (see StreamClient.start and receiveNotification), so each one
+  // must add exactly one to that label.
+  it('the handshake and a dispatched channel notification each increment the notification message counter', async () => {
+    const before = await messages('notification')
+
+    const res = await connect()
+    expect(res.statusCode).toBe(200)
+    await waitUntil(async () => (await messages('notification')) === before + 1)
+
+    dispatchStreamNotification(STREAM_CHANNELS.members, JSON.stringify({ message: 'metrics probe' }))
+    await waitUntil(async () => (await messages('notification')) === before + 2)
+
+    res.destroy()
   })
 })
