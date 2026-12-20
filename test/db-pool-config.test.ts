@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
+import { Pool, type PoolClient, type PoolConfig } from 'pg'
 import { resolveConfig } from '../src/config.js'
 import { exemptTransactionFromStatementTimeout, pool } from '../src/db/index.js'
 import { closeDb } from './db.js'
@@ -83,6 +84,41 @@ describe('pg pool configuration', () => {
       expect(after.rows[0]!.a).not.toBe('ourdao-reindex')
     } finally {
       client.release()
+    }
+  })
+
+  // Issue #748: the connectionTimeoutMillis option was only asserted to reach
+  // pg; nothing proved an exhausted pool rejects a waiting caller instead of
+  // queueing it forever (README: "Without this the pool waits forever when
+  // exhausted"). A dedicated two-connection pool keeps the shared pool intact.
+  it('a checkout on an exhausted pool rejects within DB_CONNECTION_TIMEOUT_MS', async () => {
+    const timeoutMs = 300
+    const small = new Pool({
+      ...(pool.options as unknown as PoolConfig),
+      max: 2,
+      connectionTimeoutMillis: timeoutMs,
+    })
+    const held: PoolClient[] = []
+    try {
+      for (let i = 0; i < 2; i++) held.push(await small.connect())
+
+      const started = Date.now()
+      const failure = await small.connect().then(
+        (extra) => {
+          extra.release()
+          return null
+        },
+        (err: unknown) => err as Error
+      )
+      const elapsed = Date.now() - started
+
+      expect(failure).toBeInstanceOf(Error)
+      expect(failure!.message).toMatch(/timeout/i)
+      expect(elapsed).toBeGreaterThanOrEqual(timeoutMs - 50)
+      expect(elapsed).toBeLessThan(timeoutMs + 3000)
+    } finally {
+      for (const client of held) client.release()
+      await small.end()
     }
   })
 })
